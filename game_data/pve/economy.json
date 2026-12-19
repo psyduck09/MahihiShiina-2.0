@@ -1,6 +1,6 @@
 {
   "formulas": {
-    "sc_hunt": { "const": 5.0, "per_lv": 0.9 },
+    "sc_hunt": { "const": 22.0, "per_lv": 2.0 },
     "tuvi_hunt": { "const": 8.0, "per_lv": 3.2 },
     "exp_to_next": { "quad": 10, "lin": 80 }
   },
@@ -25,13 +25,13 @@
       "item_drop_chance": 0.40
     },
     "sub_boss": {
-      "sc_mult": 4.0,
+      "sc_mult": 5.0,
       "tuvi_mult": 4.0,
       "stone_count": 2,
       "item_count": 1
     },
     "zone_boss": {
-      "sc_mult": 6.0,
+      "sc_mult": 8.0,
       "tuvi_mult": 6.0,
       "stone_count": 4,
       "item_count": 2
@@ -79,7 +79,7 @@
       "name": "Hồi Linh Đan (Tông Môn)",
       "cost": 25,
       "weekly_limit": 3,
-      "description": "Cộng vào túi tài nguyên PvE (+50 Linh Lực khi dùng trong /nhanvat)."
+      "description": "Cộng vào túi tài nguyên PvE (+50 Linh Lực khi dùng trong /pve nhanvat)."
     },
     "danh_hieu_do_long_gia": {
       "id": "danh_hieu_do_long_gia",

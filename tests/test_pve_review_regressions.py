@@ -712,6 +712,20 @@ class TestPveReviewRegressions(unittest.TestCase):
         doubled_sc = preview_enhance(weapon, cost_mult=2.0).sc_cost
         self.assertEqual(doubled_sc, base_sc * 2)
 
+    def test_stamina_3h_full_regen_and_pve_vs_work_balance(self):
+        """Linh Lực mặc định hồi đầy sau đúng 3 tiếng (120 * 90s = 10800s) và thu nhập PvE cân bằng so với /work."""
+        from pve.progression import sc_hunt_base
+
+        st_max = config.DEFAULT_SETTINGS["PVE_CONFIG"]["stamina_max"]
+        regen_sec = config.DEFAULT_SETTINGS["PVE_CONFIG"]["stamina_regen_sec"]
+        self.assertEqual(st_max * regen_sec, 3 * 3600)
+
+        # Ở Cấp 10, 1 giờ hồi 40 LL = 8 lượt Săn Yêu phải lớn hơn /work trung bình 1 giờ (~260 SC)
+        hourly_hunts = (3600 // regen_sec) // config.DEFAULT_SETTINGS["PVE_CONFIG"]["hunt_cost"]
+        self.assertGreater(sc_hunt_base(10) * hourly_hunts, 260)
+        # Ở Cấp 1, 1 lượt săn phải đủ đáng giá (>= 20 SC)
+        self.assertGreaterEqual(sc_hunt_base(1), 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()
