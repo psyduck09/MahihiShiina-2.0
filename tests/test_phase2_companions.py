@@ -15,10 +15,12 @@ from pve.stats import aggregate_character_stats
 from utils.economy_db import EconomyDB, EconomyError
 from utils.story_pet_data import (
     PET_DEFS,
+    PET_DRIVE_IMAGE_IDS,
     PET_MAX_LEVEL,
     PETS_BY_TIER,
     compute_pet_effects,
     compute_pet_multiplier,
+    get_pet_image_url,
 )
 
 
@@ -32,13 +34,22 @@ class Phase2CompanionsTests(unittest.TestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
-    def test_60_companion_pool_quota_and_lv50_scaling(self):
-        self.assertEqual(len(PET_DEFS), 60)
+    def test_57_companion_pool_quota_artwork_and_lv50_scaling(self):
+        self.assertEqual(len(PET_DEFS), 57)
         self.assertEqual(len(PETS_BY_TIER["common"]), 20)
         self.assertEqual(len(PETS_BY_TIER["rare"]), 15)
-        self.assertEqual(len(PETS_BY_TIER["epic"]), 12)
+        self.assertEqual(len(PETS_BY_TIER["epic"]), 9)
         self.assertEqual(len(PETS_BY_TIER["legendary"]), 8)
         self.assertEqual(len(PETS_BY_TIER["mythic"]), 5)
+        self.assertEqual(len(PET_DRIVE_IMAGE_IDS), 46)
+        self.assertTrue(get_pet_image_url("acid").startswith("https://lh3.googleusercontent.com/d/"))
+        self.assertEqual(PET_DEFS["acid"].image_url, get_pet_image_url("acid"))
+
+        # Verify Linh Thảo Đồng Hành shop item is seeded and usable
+        self.db.seed_default_shop_items(self.gid)
+        shop_codes = {it["effect_code"]: it for it in self.db.list_shop_items(self.gid)}
+        self.assertIn("linh_thao_dong_hanh", shop_codes)
+        self.assertEqual(shop_codes["linh_thao_dong_hanh"]["effect_meta"]["pet_exp"], 250)
 
         self.assertAlmostEqual(compute_pet_multiplier(1), 1.0, places=4)
         self.assertAlmostEqual(compute_pet_multiplier(2), 1.02, places=4)

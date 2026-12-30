@@ -416,6 +416,15 @@ DEFAULT_SHOP_CATALOG: list[dict[str, Any]] = [
         "max_per_user": 3,
         "effect_meta": {},
     },
+    {
+        "effect_code": "linh_thao_dong_hanh",
+        "name": "Linh Thảo Đồng Hành (+250 EXP)",
+        "description": "Dùng /use để cộng +250 EXP (có nhân hiệu ứng The Door / Đồng Hành) cho toàn bộ Companion đang trang bị (tối đa 5 lần/ngày).",
+        "price": 3000,
+        "item_type": "powerup",
+        "max_per_user": 10,
+        "effect_meta": {"pet_exp": 250, "max_per_day": 5},
+    },
 ]
 
 LEGACY_DEFAULT_SHOP_DESCRIPTIONS: dict[str, tuple[str, ...]] = {
@@ -7471,8 +7480,8 @@ class EconomyDB:
             story_unlocks: list[dict[str, Any]] = []
             if config.is_feature_enabled("stories", True):
                 story_cfg = self._story_cfg()
-                # 1. Muôn Thú Hiệu Triệu: 45 / 50 / 55 / 60 loài khác biệt
-                mt_tier = 4 if species_owned >= 60 else (3 if species_owned >= 55 else (2 if species_owned >= 50 else (1 if species_owned >= 45 else 0)))
+                # 1. Muôn Thú Hiệu Triệu: 42 / 47 / 52 / 57 loài khác biệt
+                mt_tier = 4 if species_owned >= 57 else (3 if species_owned >= 52 else (2 if species_owned >= 47 else (1 if species_owned >= 42 else 0)))
                 if mt_tier > 0:
                     u = self._try_unlock_story_locked(conn, gid, uid, "muon_thu_hieu_trieu", mt_tier, story_cfg, now)
                     if u is not None:

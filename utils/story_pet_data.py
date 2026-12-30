@@ -19,7 +19,7 @@ def _cfg_val(cfg: dict[str, Any] | None, key: str, default: Any) -> Any:
 
 
 # ==============================================================================
-# COMPANION SYSTEM — 60 COMPANIONS (20 Common, 15 Rare, 12 Epic, 8 Leg, 5 Mythic)
+# COMPANION SYSTEM — 57 COMPANIONS (20 Common, 15 Rare, 9 Epic, 8 Leg, 5 Mythic)
 # ==============================================================================
 
 PET_MAX_LEVEL = 50
@@ -103,6 +103,65 @@ class PetDef:
     stats: dict[str, float] = field(default_factory=dict)
     unique_skill: str | None = None
     lore: str = ""
+    image_url: str = ""
+
+
+# Ảnh minh họa Companion từ Google Drive (CDN direct link lh3.googleusercontent.com/d/<id>)
+PET_DRIVE_IMAGE_IDS: dict[str, str] = {
+    "acid": "1MJs3lQd4QVeRHh2npaSD7TVJu41JHDue",
+    "aquila": "1LjK5ud13BimobqXRAqmNh9WpmlthQQdY",
+    "axolotl": "1WfHIOVI2zIJPRSvFUB-iv8CjIeOYPmsZ",
+    "bangboo": "19NnL-7bD4w9ikZiVyimnB90nCwvyu6R8",
+    "baron_nashor": "16xFXi5LsFlYX2y6Yl0q4p3DLa-zj_fVV",
+    "bazooka": "1rqM9jeEqxMbcwxlYfGNA2B1c2V_IFt_n",
+    "bihyung": "1Z_IoVm2m0iFYrUuvDg2t1tRnLVe5_LLe",
+    "catcake": "15Lqtim38YmMP7FcV8McCwCLqaHAoo6V0",
+    "chan_lo": "1bwGRNGmSm1rklHIJ-1tx3inxL4KS8PAJ",
+    "cuu_vi": "1gKOshQ0JF2cKbwTT2dgJYZft6MOpsThn",
+    "dan_chu": "1v7ZF5Cdbmla6oFkuJYAiWznkAELo_L9u",
+    "divine_skull_of_indulgence": "1iRcBDOAyUHUBPKm9fDOp8NpPO705hs8d",
+    "eevee": "1E9hr_pBYSOzJShCVWoKzrHNynFkdyKIE",
+    "garmentmaker": "1A5GZRKdIUhPvk1IVQNh1d8eBu5_0JXIY",
+    "ghidorah": "1Wbe3FQsg4CIon6rUkkDhgfoBBzvgIccj",
+    "gordo_slime": "1Jd0qYyA5Sal_4b2xcpdPsrL8P3HooDwY",
+    "gromp": "1mJ5Fj8qOcd6C1dNZCW86ECXxk2r4rchM",
+    "gun_devil": "1sOEqHhxofxdLj3z23xD3fo7tiZJ4ye3d",
+    "hilichurl": "1IUKY_6fTPrF1iv1i5C99On4NGLgSSKY8",
+    "indescribable_distance": "1x7tLioKLWpZiQNZx3eWhfb8Jo1ShKyRH",
+    "irontomb": "18bggPjs5S_JdunO6btQxuVKCH1FIk8zK",
+    "kaisel": "1768JT9l2Ar8JimVuHUYS-B59XnIVv_qn",
+    "kakuja_dragon": "1w6Wuh3f3UoyUnYr1TyTSj-H_2xI6q5Lg",
+    "kuuhenki": "1SLUZLbQMJdRPFz8Q7FAFyD_Jkviit-tu",
+    "lunar_slime": "1hUSXcLuj9Oef-YGPKdabXYsMKjRWBIFm",
+    "ma_tran_dieu_hanh_vinh_cuu": "1JCxEIbka4ksy517lXlZKjjfjRorY9FTk",
+    "mem": "1huZlOof6YLd0uD6yNdAY-TnEtD2sPNie",
+    "olaf": "1c2r4d6Q55W7o1CQAVK9DKEn8ae6XkEmT",
+    "panda_jjk": "1FoRrx8MXA3hYJD_6N_fOAd-apewE4G0S",
+    "pea_shooter": "1_ZgbaQat_atjoP5pHeS2M3GtyA47dfzW",
+    "penguin_tft": "1YVI6k-eDAGS7EZUWnNsDBpUORZPMJFjO",
+    "ran_doc": "14ACQ6s53Ao3qLlacTwVkjakzk-uXEWMD",
+    "replica": "1kCp29CpVjAJaEZ2JsnRLpi3pJ-rB6cKH",
+    "reze": "1GgJtPLgQeCfPgwITjlhYUKtgqwVwXpz4",
+    "rift_herald": "1FeVqscRPo5HlqAkqHB6sfz1rM9tPkIyK",
+    "robe": "1cwGZj_gwDW1rrKli73kpEjp-eqRhsF_o",
+    "rong_trang_mat_xanh": "1t7W7fscMzvZfdXWssORTohnUvjviKH8F",
+    "scuttle_crab": "1U0qSf_q9hMy4MAaMfHIt4wL1WBWgVkFj",
+    "shenron": "1Q8jKyJ1s9wYh1utPfLD4wszN99Cm7-Rj",
+    "super_shenron": "1jkGL8fUf7QjdEXFUTW_NqI4AcnPiJTrG",
+    "sven": "1GCJXRwedgY4zPBTmMh6ciRpDrngDKOWk",
+    "the_truth": "1nDizwSLQByWQ1GFUTzZzgc_d0ZfUYD23",
+    "voidgrubs": "1qFGiZtEDdknJDK5mi7jHmofxIxVEz_9m",
+    "warden": "1Ha373XM6tmhO1dHbuLtUFNeNXh9Lr0Ed",
+    "wubbaboo": "1Kz4fcwtRWgFLPT2wtLOmiW23QDhoA2Fy",
+    "yuumi": "1B5DhNnPd6ksqQl1PZxZ5eKvpCchQol5B",
+}
+
+
+def get_pet_image_url(pet_id: str | None) -> str:
+    if not pet_id:
+        return ""
+    fid = PET_DRIVE_IMAGE_IDS.get(str(pet_id).strip().lower(), "")
+    return f"https://lh3.googleusercontent.com/d/{fid}" if fid else ""
 
 
 def _p(
@@ -114,7 +173,16 @@ def _p(
     lore: str = "",
     unique_skill: str | None = None,
 ) -> PetDef:
-    return PetDef(id=pid, name=name, tier=tier, archetype=archetype, stats=stats, unique_skill=unique_skill, lore=lore)
+    return PetDef(
+        id=pid,
+        name=name,
+        tier=tier,
+        archetype=archetype,
+        stats=stats,
+        unique_skill=unique_skill,
+        lore=lore,
+        image_url=get_pet_image_url(pid),
+    )
 
 
 PET_DEFS: dict[str, PetDef] = {p.id: p for p in (
@@ -157,7 +225,7 @@ PET_DEFS: dict[str, PetDef] = {p.id: p for p in (
     _p("voidgrubs", "Voidgrubs", "rare", "hybrid", {"linh_van_thach_pct": 4.0, "crit_pct": 1.5}, "Ấu trùng Hư Không hỗ trợ phá giáp và tăng TLBK."),
     _p("baron_nashor", "Baron Nashor", "rare", "hybrid", {"huyen_thiet_pct": 5.0, "atk_pct": 2.5}, "Quái vật hang Baron ban cường hóa Công PvE."),
 
-    # ======================== EPIC (12 con — 2F+1PvE hoặc 1F+2PvE) ========================
+    # ======================== EPIC (9 con — 2F+1PvE hoặc 1F+2PvE) ========================
     _p("bihyung", "Bihyung", "epic", "hybrid", {"work_pct": 5.0, "exp_pct": 7.0, "crit_pct": 2.0}, "Dokkaebi quản lý kênh Tinh Lưu, tài trợ Coin và Tu Vi."),
     _p("paimon", "Paimon", "epic", "hybrid", {"work_pct": 5.0, "pet_exp_pct": 8.0, "spd": 2.0}, "Lương thực khẩn cấp số một kiêm hướng dẫn viên mẫn cán."),
     _p("super_shenron", "Super Shenron", "epic", "hybrid", {"exp_pct": 7.0, "linh_van_thach_pct": 5.0, "hp_pct": 4.0}, "Siêu Rồng Thần vũ trụ ban phước sinh lực và Tu Vi."),
@@ -167,9 +235,6 @@ PET_DEFS: dict[str, PetDef] = {p.id: p for p in (
     _p("gun_devil", "Gun Devil", "epic", "hybrid", {"huyen_thiet_pct": 6.0, "atk_pct": 3.5, "crit_pct": 2.0}, "Quỷ Súng mang hỏa lực áp chế mọi mục tiêu."),
     _p("ber", "Ber", "epic", "hybrid", {"linh_tran_pct": 6.0, "spd": 2.0, "atk_pct": 3.5}, "Kiến vương bóng tối tốc chiến tốc thắng."),
     _p("acnologia", "Acnologia", "epic", "hybrid", {"linh_van_thach_pct": 5.0, "atk_pct": 3.5, "def_pct": 3.5}, "Hắc Long Vương chế ngự cả tấn công lẫn phòng thủ."),
-    _p("epic_placeholder_29", "Linh Thú Bí Ẩn #29", "epic", "hybrid", {"work_cd_pct": 3.0, "huyen_thiet_pct": 6.0, "def_pct": 3.5}, "Slot Epic #29 đang chờ cập nhật tên chính thức."),
-    _p("epic_placeholder_30", "Linh Thú Bí Ẩn #30", "epic", "hybrid", {"pet_exp_pct": 8.0, "linh_tran_pct": 6.0, "hp_pct": 4.0}, "Slot Epic #30 đang chờ cập nhật tên chính thức."),
-    _p("epic_placeholder_31", "Linh Thú Bí Ẩn #31", "epic", "hybrid", {"work_pct": 5.0, "spd": 2.0, "crit_pct": 2.0}, "Slot Epic #31 đang chờ cập nhật tên chính thức."),
 
     # ======================== LEGENDARY (8 con — 1 Farm + 3 PvE) ========================
     _p("mem", "Mem", "legendary", "hybrid", {"pet_exp_pct": 10.0, "spd": 3.0, "crit_pct": 3.0, "hp_pct": 5.5}, "Sinh linh ký ức nâng đỡ đồng hành và đẩy nhịp trận đấu."),
@@ -379,6 +444,7 @@ def aggregate_equipped_companions(
                 "level": lv,
                 "stars": int(entry.get("stars", 1)),
                 "unique_skill": pdef.unique_skill,
+                "image_url": pdef.image_url,
                 "effects": fx,
             }
         )

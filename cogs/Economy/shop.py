@@ -51,6 +51,7 @@ USABLE_ITEM_CHOICES = {
     "Tịnh Tâm Đan (Giải Khí Vận Xám)": "tinh_tam_dan",
     "Hồi Linh Đan (Hồi Linh Lực PvE)": "pve_hoi_linh_dan",
     "Chuyển Tu Đan (Đổi Lưu Phái PvE)": "pve_chuyen_tu_dan",
+    "Linh Thảo Đồng Hành (+250 EXP)": "linh_thao_dong_hanh",
 }
 
 
@@ -1203,6 +1204,55 @@ class ShopCommands(commands.Cog):
                     view=ChuyenTuSelectView(inter.author),
                 )
                 return
+
+        # 14. Linh Thảo Đồng Hành (+250 EXP cho toàn bộ Companion đang trang bị, tối đa 5 lần/ngày)
+        if item == "linh_thao_dong_hanh":
+            if not config.is_feature_enabled("pets", True):
+                await send_error(inter, "Hệ thống Companion (`/pet`) hiện đang tạm tắt.")
+                return
+            bag = await asyncio.to_thread(self.db.get_pet_bag, gid, uid)
+            eq_list = bag.get("equipped_pets") or []
+            if not eq_list:
+                await send_error(inter, "Bạn chưa trang bị Companion nào. Hãy dùng `/pet equip` trước khi dùng Linh Thảo!")
+                return
+            from utils.story_pet_data import PET_MAX_LEVEL
+            if all(int(p["level"]) >= PET_MAX_LEVEL for p in eq_list):
+                await send_error(inter, f"Tất cả Companion đang trang bị đã đạt cấp tối đa (**Lv.{PET_MAX_LEVEL}**).")
+                return
+
+            today_str = datetime.now(VN_TZ).strftime("%Y-%m-%d")
+            usage_buff = await asyncio.to_thread(self.db.get_active_buff, gid, uid, "pet_exp_item_daily")
+            u_meta = (usage_buff or {}).get("meta") or {}
+            used_today = int(u_meta.get("count", 0)) if u_meta.get("date") == today_str else 0
+            if used_today >= 5:
+                await send_error(inter, "Bạn đã dùng tối đa **5 lần** Linh Thảo Đồng Hành trong hôm nay. Hãy quay lại vào ngày mai!")
+                return
+
+            consumed = await asyncio.to_thread(self.db.consume_inventory_by_effect, gid, uid, "linh_thao_dong_hanh")
+            if not consumed:
+                await send_error(inter, "Bạn chưa có **Linh Thảo Đồng Hành** trong túi đồ (`/shop view`).")
+                return
+            exp_gain = int((consumed.get("effect_meta") or {}).get("pet_exp", 250) or 250)
+            exp_res = await asyncio.to_thread(self.db.add_equipped_pets_exp, gid, uid, exp_gain, is_chat=False)
+            await asyncio.to_thread(
+                self.db.set_persistent_buff, gid, uid, "pet_exp_item_daily", {"date": today_str, "count": used_today + 1}
+            )
+            updated_bag = await asyncio.to_thread(self.db.get_pet_bag, gid, uid)
+            eq_after = updated_bag.get("equipped_pets") or []
+            eff_exp = int((exp_res or {}).get("exp_added", exp_gain)) if isinstance(exp_res, dict) else exp_gain
+            lines = [f"- {p['tier_tag']} **{p['name']}**: hiện tại **Lv.{p['level']}**" for p in eq_after]
+            await inter.response.send_message(
+                embed=success_embed(
+                    "Đã dùng Linh Thảo Đồng Hành!",
+                    (
+                        f"Toàn bộ Companion đang đồng hành nhận **`+{eff_exp:,} EXP`**!\n\n"
+                        + "\n".join(lines)
+                        + f"\n\nLượt dùng hôm nay: **{used_today + 1}/5**."
+                    ),
+                    requester=inter.author,
+                )
+            )
+            return
 
     async def _run_inventory(self, inter: disnake.ApplicationCommandInteraction, member: disnake.Member | None):
         if not await self._ensure_enabled(inter):

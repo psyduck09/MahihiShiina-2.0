@@ -159,7 +159,7 @@ class TestEconomyDB(unittest.TestCase):
 
     def test_seed_default_shop_items_custom_adjustments(self):
         added = self.db.seed_default_shop_items(self.gid)
-        self.assertEqual(added, 23)
+        self.assertEqual(added, 24)
         # Idempotent on second call
         self.assertEqual(self.db.seed_default_shop_items(self.gid), 0)
 
@@ -173,6 +173,7 @@ class TestEconomyDB(unittest.TestCase):
         self.assertIn("pve_thien_cong_phu", codes)
         self.assertIn("pve_hoi_linh_dan", codes)
         self.assertIn("pve_chuyen_tu_dan", codes)
+        self.assertIn("linh_thao_dong_hanh", codes)
         self.assertIn("casino_insurance", codes)
         self.assertIn("casino_insurance_24h", codes)
         self.assertIn("mute_special_30m", codes)

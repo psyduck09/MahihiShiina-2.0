@@ -28,6 +28,7 @@ from utils.story_pet_data import (
     compute_pet_effects,
     compute_pet_upgrade_cost,
     format_pet_stats_summary,
+    get_pet_image_url,
 )
 from utils.ui import (
     EmbedPaginatorView,
@@ -223,6 +224,8 @@ class PetCommands(commands.Cog):
             eq_value = "*(Chưa trang bị — dùng `/pet roll` hoặc `/pet equip`)*"
 
         pages = chunk_items(bag["pets"], 6) if bag["pets"] else [[]]
+        primary_img = get_pet_image_url(eq_list[0]["pet_id"]) if eq_list else ""
+        thumb_url = primary_img or target.display_avatar.url
         embeds: list[disnake.Embed] = []
         total_pages = len(pages)
         for page_idx, chunk in enumerate(pages, start=1):
@@ -239,7 +242,7 @@ class PetCommands(commands.Cog):
                 ),
                 color=Theme.PRIMARY,
                 author=target,
-                thumbnail=target.display_avatar.url,
+                thumbnail=thumb_url,
                 requester=requester,
                 footer=f"Trang {page_idx}/{total_pages} • Sở hữu {bag['owned_count']}/{bag['total_species']} loài",
             )
@@ -334,10 +337,16 @@ class PetCommands(commands.Cog):
         rate_m = float(_cfg_val(pet_cfg, "rate_mythic", 0.1))
 
         best_order = 1
+        best_img = ""
+        best_img_order = 0
         lines: list[str] = []
         for idx, item in enumerate(res["results"], start=1):
             t_order = PET_TIER_META[item["tier"]]["order"]
             best_order = max(best_order, t_order)
+            img = get_pet_image_url(item["pet_id"])
+            if img and t_order >= best_img_order:
+                best_img = img
+                best_img_order = t_order
             if item["status"] == "new":
                 st_txt = "**[MỚI — x1]**"
             else:
@@ -359,6 +368,7 @@ class PetCommands(commands.Cog):
             ),
             color=color,
             author=inter.author,
+            image=best_img or None,
             footer=(
                 f"Bảo hiểm Tím: {res['pity_epic']}/{cap_e} • "
                 f"Cam ({rate_l:g}%): {res['pity_legendary']}/{cap_l} • "
@@ -469,6 +479,9 @@ class PetCommands(commands.Cog):
             "\n".join(lines),
             requester=inter.author,
         )
+        eq_img = get_pet_image_url(pet_id) or get_pet_image_url(eq_list[0]["pet_id"])
+        if eq_img:
+            embed.set_image(url=eq_img)
         await inter.response.send_message(embed=embed)
 
     @pet_group.sub_command(name="upgrade", description="Dùng Tinh Hoa và Coin để nâng cấp nhanh cho Companion (tối đa Lv.50)")
@@ -502,23 +515,46 @@ class PetCommands(commands.Cog):
             ),
             requester=inter.author,
         )
+        upg_img = get_pet_image_url(p["pet_id"])
+        if upg_img:
+            embed.set_thumbnail(url=upg_img)
         await inter.response.send_message(embed=embed)
 
-    @pet_group.sub_command(name="codex", description="Xem sổ tay 60 Companion và bảng tỉ lệ triệu hồi hiện hành")
+    async def _autocomplete_all_pets(
+        self,
+        inter: disnake.ApplicationCommandInteraction,
+        user_input: str,
+    ) -> dict[str, str]:
+        q = (user_input or "").strip().lower()
+        choices: dict[str, str] = {}
+        for pid in PET_ORDER:
+            pdef = PET_DEFS[pid]
+            t_tag = PET_TIER_META[pdef.tier]["tag"]
+            label = f"{t_tag} {pdef.name}"[:95]
+            if not q or q in label.lower() or q in pid:
+                choices[label] = pid
+        return dict(list(choices.items())[:25])
+
+    @pet_group.sub_command(name="codex", description="Xem sổ tay 57 Companion, ảnh minh họa và bảng tỉ lệ triệu hồi hiện hành")
     async def pet_codex(
         self,
         inter: disnake.ApplicationCommandInteraction,
         tier: str = commands.Param(
             default="all",
             choices={
-                "Tất cả 5 bậc (60 loài)": "all",
+                "Tất cả 5 bậc (57 loài)": "all",
                 "[Phổ Thông - 20]": "common",
                 "[Hiếm - 15]": "rare",
-                "[Sử Thi - 12]": "epic",
+                "[Sử Thi - 9]": "epic",
                 "[Huyền Thoại - 8]": "legendary",
                 "[Thần Thoại - 5]": "mythic",
             },
             description="Lọc theo bậc hiếm",
+        ),
+        pet: str = commands.Param(
+            default=None,
+            autocomplete=_autocomplete_all_pets,
+            description="Xem chi tiết & ảnh minh họa 1 Companion cụ thể",
         ),
     ):
         if not await self._ensure_enabled(inter):
@@ -535,6 +571,35 @@ class PetCommands(commands.Cog):
         c1 = int(_cfg_val(pet_cfg, "roll_1_cost", 1500))
         c10 = int(_cfg_val(pet_cfg, "roll_10_cost", 13500))
 
+        # Xem chi tiết 1 Companion kèm ảnh minh họa đầy đủ
+        if pet:
+            pdef = PET_DEFS.get(str(pet).strip().lower())
+            if pdef is None:
+                await send_error(inter, f"Không tìm thấy Companion `{pet}` trong sổ tay.")
+                return
+            t_meta = PET_TIER_META[pdef.tier]
+            fx_base = compute_pet_effects(pdef.id, 1, effect_scale_pct=p_scale)
+            fx_max = compute_pet_effects(pdef.id, PET_MAX_LEVEL, effect_scale_pct=p_scale)
+            desc = (
+                f"*{pdef.lore}*\n\n"
+                f"- **Bậc hiếm:** {t_meta['tag']} (`{rates[pdef.tier]:g}%`)\n"
+                f"- **Hệ:** {PET_ARCHETYPE_LABELS.get(pdef.archetype, pdef.archetype)}\n"
+                f"- **Chỉ số Lv.1 (`x1.00`):** {format_pet_stats_summary(fx_base)}\n"
+                f"- **Chỉ số Lv.50 (`x2.00`):** {format_pet_stats_summary(fx_max)}"
+            )
+            if pdef.unique_skill:
+                desc += f"\n- **Kỹ năng Mythic:** {MYTHIC_SKILL_DESCRIPTIONS.get(pdef.unique_skill, '')}"
+            emb = make_embed(
+                title=f"{t_meta['tag']} {pdef.name}",
+                description=desc,
+                color=t_meta["color"],
+                image=pdef.image_url or None,
+                requester=inter.author,
+                footer=f"ID: {pdef.id} • Tổng {len(PET_DEFS)} Companion",
+            )
+            await inter.response.send_message(embed=emb)
+            return
+
         target_tiers = [tier] if tier in PET_TIER_META else list(PET_TIER_META.keys())
         embeds: list[disnake.Embed] = []
         for t_key in target_tiers:
@@ -543,8 +608,11 @@ class PetCommands(commands.Cog):
             chunks = chunk_items(tier_pids, 8)
             for c_idx, pid_chunk in enumerate(chunks, start=1):
                 lines: list[str] = []
+                page_thumb = ""
                 for pid in pid_chunk:
                     pdef = PET_DEFS[pid]
+                    if not page_thumb and pdef.image_url:
+                        page_thumb = pdef.image_url
                     fx_base = compute_pet_effects(pid, 1, effect_scale_pct=p_scale)
                     fx_max = compute_pet_effects(pid, PET_MAX_LEVEL, effect_scale_pct=p_scale)
                     sk_line = (
@@ -560,10 +628,12 @@ class PetCommands(commands.Cog):
                     title=f"Sổ Tay Companion — {t_meta['tag']} ({rates[t_key]:g}%)",
                     description=(
                         f"Phí triệu hồi: **`{fmt_coins(c1)}`** / x1 • **`{fmt_coins(c10)}`** / x10 • "
-                        f"Trang bị tối đa **3** Companion • Max **Lv.50** (`x2.00` chỉ số gốc).\n\n"
+                        f"Trang bị tối đa **3** Companion • Max **Lv.50** (`x2.00` chỉ số gốc).\n"
+                        f"*Mẹo: chọn tham số `pet:` để xem ảnh minh họa chi tiết từng Companion.*\n\n"
                         + "\n".join(lines)
                     )[:4096],
                     color=t_meta["color"],
+                    thumbnail=page_thumb or None,
                     requester=inter.author,
                     footer=f"Bậc {t_meta['name']} ({c_idx}/{len(chunks)}) • Tổng {len(PET_DEFS)} Companion",
                 )

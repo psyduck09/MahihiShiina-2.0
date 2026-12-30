@@ -206,10 +206,10 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
             )
 
         bag = self.db.get_pet_bag(self.gid, self.uid)
-        self.assertEqual(bag["owned_count"], 60)
+        self.assertEqual(bag["owned_count"], 57)
         user = _fake_inter(self.gid, self.uid).author
         embeds = PetCommands._build_bag_embeds(user, user, bag)
-        self.assertEqual(len(embeds), 10)  # 60 / 6 = 10 pages
+        self.assertEqual(len(embeds), 10)  # ceil(57 / 6) = 10 pages
 
         seen_names: set[str] = set()
         for idx, emb in enumerate(embeds, start=1):
@@ -228,7 +228,7 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
                     if pdef.name in field.value:
                         seen_names.add(pdef.name)
             self.assertLessEqual(total_len, 6000)
-        self.assertEqual(len(seen_names), 60)
+        self.assertEqual(len(seen_names), 57)
 
     # ------------------------------------------------------------------
     # Live Companion Pet pool + Story v1 coexistence
@@ -236,7 +236,7 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
     def test_all_four_pet_archetypes_live_mechanics_with_story_v1(self):
         self.assertEqual(len(STORY_ORDER), 12)
         self.assertEqual(set(STORY_DEFS.keys()), set(STORY_ORDER))
-        self.assertEqual(len(PET_DEFS), 60)
+        self.assertEqual(len(PET_DEFS), 57)
         self.assertEqual(sum(1 for p in PET_DEFS.values() if p.tier == "mythic"), 5)
 
         fx_m = compute_pet_effects("indescribable_distance", 50)
