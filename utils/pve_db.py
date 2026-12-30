@@ -513,7 +513,8 @@ class PveDB:
         prog = compute_level_progress(exp_val, realm_idx)
         realm_info = get_realm_info(realm_idx)
         equipped = self._get_equipped_items_locked(conn, gid, uid)
-        stats = aggregate_character_stats(prog.level, char_row["school_id"], equipped)
+        pet_bonuses = self.eco_db._get_pet_bonuses_locked(conn, gid, uid)
+        stats = aggregate_character_stats(prog.level, char_row["school_id"], equipped, pet_bonuses=pet_bonuses)
 
         if int(char_row["combat_power"]) != stats.combat_power and char_row["school_id"]:
             conn.execute(
@@ -852,12 +853,12 @@ class PveDB:
             is_high_rare = is_special or str(it["rarity"]) in ("cam", "do")
             if not is_special and auto_max_idx >= 0 and r_idx <= auto_max_idx:
                 dust, _ = dismantle_yield(it, refund_stones=False)
-                dust = self._scale_pve_mat_locked(conn, gid, uid, dust)
+                dust = self._scale_pve_mat_locked(conn, gid, uid, dust, mat_kind="linh_tran")
                 total_dust += dust
                 dismantled.append((it, dust, "auto_setting"))
             elif cur_count >= inv_cap and not (allow_rare_overcap and is_high_rare):
                 dust, _ = dismantle_yield(it, refund_stones=False)
-                dust = self._scale_pve_mat_locked(conn, gid, uid, dust)
+                dust = self._scale_pve_mat_locked(conn, gid, uid, dust, mat_kind="linh_tran")
                 total_dust += dust
                 dismantled.append((it, dust, "inventory_full"))
             else:
@@ -1677,8 +1678,8 @@ class PveDB:
             total_stones = 0
             for it in targets:
                 d, s = dismantle_yield(it)
-                # Chỉ nhân Linh Trần theo Con Đường Cơm Chuột, KHÔNG nhân Huyền Thiết hoàn trả từ cường hóa
-                d = self._scale_pve_mat_locked(conn, gid, uid, d)
+                # Chỉ nhân Linh Trần theo Con Đường Cơm Chuột + Companion, KHÔNG nhân Huyền Thiết hoàn trả từ cường hóa
+                d = self._scale_pve_mat_locked(conn, gid, uid, d, mat_kind="linh_tran")
                 total_dust += d
                 total_stones += s
                 conn.execute("DELETE FROM pve_items WHERE id = ?", (it["id"],))
@@ -2141,13 +2142,28 @@ class PveDB:
     # HUNT (/pve sanyeu)
     # =========================================================================
 
-    def _scale_pve_mat_locked(self, conn: sqlite3.Connection, gid: str, uid: str, amount: int) -> int:
-        """Nhân sản lượng nguyên liệu PvE (Linh Trần, Huyền Thiết, Linh Văn Thạch) theo Con Đường Cơm Chuột."""
+    def _scale_pve_mat_locked(
+        self,
+        conn: sqlite3.Connection,
+        gid: str,
+        uid: str,
+        amount: int,
+        *,
+        mat_kind: str = "huyen_thiet",
+    ) -> int:
+        """Nhân sản lượng nguyên liệu PvE (Linh Trần, Huyền Thiết, Linh Văn Thạch) theo Con Đường Cơm Chuột + Companion."""
         val = int(amount or 0)
         if val <= 0:
             return 0
         pw_effects = self.eco_db._get_effective_pathway_effects_locked(conn, gid, uid)
         mat_bonus_pct = max(0.0, float(pw_effects.get("pve_material_bonus_pct", 0.0)))
+        pet_bonuses = self.eco_db._get_pet_bonuses_locked(conn, gid, uid)
+        pet_key = {
+            "linh_tran": "linh_tran_pct",
+            "huyen_thiet": "huyen_thiet_pct",
+            "linh_van_thach": "linh_van_thach_pct",
+        }.get(mat_kind, "huyen_thiet_pct")
+        mat_bonus_pct += max(0.0, float(pet_bonuses.get(pet_key, 0.0) or 0.0))
         if mat_bonus_pct <= 0.0:
             return val
         return max(val, int(round(val * (1.0 + mat_bonus_pct / 100.0))))
@@ -2240,10 +2256,9 @@ class PveDB:
                 )
 
             pw_effects = self.eco_db._get_effective_pathway_effects_locked(conn, gid, uid)
-            # Con Đường Thừa Kế Cơm Chuột: tăng nguyên liệu PvE rơi ra (+5%..+50%)
-            mat_bonus_pct = max(0.0, float(pw_effects.get("pve_material_bonus_pct", 0.0)))
-            if mat_bonus_pct > 0 and stones_total > 0:
-                stones_total = max(stones_total, int(round(stones_total * (1.0 + mat_bonus_pct / 100.0))))
+            # Con Đường Thừa Kế Cơm Chuột + Companion: tăng Huyền Thiết rơi ra
+            if stones_total > 0:
+                stones_total = self._scale_pve_mat_locked(conn, gid, uid, stones_total, mat_kind="huyen_thiet")
             # Con Đường Chung Mạt: tỉ lệ hoàn toàn bộ Linh Lực tiêu hao của đợt săn yêu
             refund_chance = float(pw_effects.get("cd_stamina_refund_pct", 0.0))
             if refund_chance > 0 and stamina_spent > 0 and (rng.random() * 100.0) < refund_chance:
@@ -2296,6 +2311,7 @@ class PveDB:
             )
             if wins > 0:
                 self._advance_daily_quest_locked(conn, gid, uid, "hunt_wins", wins, now)
+                self.eco_db._add_equipped_pet_exp_locked(conn, gid, uid, wins * 5, now)
 
             # Mỗi lần săn yêu có 0.5% (cấu hình PVE_CONFIG.hunt_raid_spawn_chance) triệu hồi Hung Thú nếu server chưa có kỳ active
             spawned_raid: dict[str, Any] | None = None
@@ -2647,6 +2663,7 @@ class PveDB:
             ),
         )
         self._advance_daily_quest_locked(conn, gid, uid, "boss_wins", 1, now)
+        self.eco_db._add_equipped_pet_exp_locked(conn, gid, uid, 15, now)
         return {
             "won": True,
             "status": "won",
@@ -3142,8 +3159,8 @@ class PveDB:
             allow_rare_overcap=True,
         )
 
-        abyss_stones = self._scale_pve_mat_locked(conn, gid, uid, int(loot["huyen_thiet"]))
-        abyss_runes = self._scale_pve_mat_locked(conn, gid, uid, int(loot["linh_van_thach"]))
+        abyss_stones = self._scale_pve_mat_locked(conn, gid, uid, int(loot["huyen_thiet"]), mat_kind="huyen_thiet")
+        abyss_runes = self._scale_pve_mat_locked(conn, gid, uid, int(loot["linh_van_thach"]), mat_kind="linh_van_thach")
         conn.execute(
             """
             UPDATE pve_characters
@@ -3167,6 +3184,7 @@ class PveDB:
             ),
         )
         self._advance_daily_quest_locked(conn, gid, uid, "boss_wins", 1, now)
+        self.eco_db._add_equipped_pet_exp_locked(conn, gid, uid, 20, now)
         return {
             "won": True,
             "status": "won",
@@ -3942,6 +3960,8 @@ class PveDB:
                 "UPDATE pve_characters SET last_action_ts = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
                 (now, now, gid, uid),
             )
+            # Cộng EXP cho toàn bộ Đồng Hành đang trang bị khi đánh Hung Thú Raid (+12 EXP/vé)
+            self.eco_db._add_equipped_pet_exp_locked(conn, gid, uid, 12, now)
             self._advance_daily_quest_locked(conn, gid, uid, "raid_attack", 1, now)
 
             updated_raid = conn.execute("SELECT * FROM pve_raids WHERE id = ?", (rid,)).fetchone()
@@ -4448,9 +4468,9 @@ class PveDB:
                     elif isinstance(titles.get(t_key), dict) and not titles[t_key].get("name"):
                         titles[t_key]["name"] = t_name
 
-                coop_stones = self._scale_pve_mat_locked(conn, gid, uid, int(rw["huyen_thiet"]))
-                coop_dust = self._scale_pve_mat_locked(conn, gid, uid, int(rw["linh_tran"]))
-                coop_runes = self._scale_pve_mat_locked(conn, gid, uid, int(rw["linh_van_thach"]))
+                coop_stones = self._scale_pve_mat_locked(conn, gid, uid, int(rw["huyen_thiet"]), mat_kind="huyen_thiet")
+                coop_dust = self._scale_pve_mat_locked(conn, gid, uid, int(rw["linh_tran"]), mat_kind="linh_tran")
+                coop_runes = self._scale_pve_mat_locked(conn, gid, uid, int(rw["linh_van_thach"]), mat_kind="linh_van_thach")
                 conn.execute(
                     """
                     UPDATE pve_characters

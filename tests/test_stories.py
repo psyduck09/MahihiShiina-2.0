@@ -198,6 +198,9 @@ class TestStoryConfigAndAdminParity(_StoryBaseTestCase):
                 "thoi_khong_cua_than",
                 "diet_the_chan_dong",
                 "chan_vuong_van_loi",
+                "muon_thu_hieu_trieu",
+                "loi_the_khong_phai",
+                "ngon_co_quy_tu",
             ],
         )
         self.assertEqual(set(STORY_DEFS.keys()), set(STORY_ORDER))

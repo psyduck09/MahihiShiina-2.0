@@ -130,12 +130,14 @@ class Combatant:
     dots: list[DotEffect] = field(default_factory=list)
     puppets: list[PuppetState] = field(default_factory=list)
 
-    # Cờ hiệu ứng Unique / Set
+    # Cờ hiệu ứng Unique / Set / Companion Mythic
     revive_used: bool = False
     time_ring_used: bool = False
     guaranteed_crit_next: bool = False
     opening_dr_turns: int = 0
     set_thach_khoi_cd: int = 0
+    pet_crit_ramp_stacks: int = 0
+    pet_first_skill_used: bool = False
 
     # Trạng thái riêng của quái / boss / raid
     actions_taken: int = 0

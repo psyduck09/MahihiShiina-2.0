@@ -197,19 +197,19 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
             self.db._ensure_pet_profile_row(conn, str(self.gid), str(self.uid), 1000)
             for pid in PET_DEFS:
                 conn.execute(
-                    "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, obtained_at, updated_at) VALUES (?, ?, ?, 10, 0, 5, 1000, 1000)",
+                    "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, count, obtained_at, updated_at) VALUES (?, ?, ?, 50, 0, 5, 1, 1000, 1000)",
                     (str(self.gid), str(self.uid), pid),
                 )
             conn.execute(
-                "UPDATE user_pet_profile SET equipped_pet_id = 'hac_long_vuc_tham' WHERE guild_id = ? AND user_id = ?",
+                "UPDATE user_pet_profile SET equipped_pet_id = 'indescribable_distance', equipped_pets_json = '[\"indescribable_distance\"]' WHERE guild_id = ? AND user_id = ?",
                 (str(self.gid), str(self.uid)),
             )
 
         bag = self.db.get_pet_bag(self.gid, self.uid)
-        self.assertEqual(bag["owned_count"], 20)
+        self.assertEqual(bag["owned_count"], 60)
         user = _fake_inter(self.gid, self.uid).author
         embeds = PetCommands._build_bag_embeds(user, user, bag)
-        self.assertEqual(len(embeds), 4)  # 6 + 6 + 6 + 2 = 20
+        self.assertEqual(len(embeds), 10)  # 60 / 6 = 10 pages
 
         seen_names: set[str] = set()
         for idx, emb in enumerate(embeds, start=1):
@@ -228,83 +228,38 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
                     if pdef.name in field.value:
                         seen_names.add(pdef.name)
             self.assertLessEqual(total_len, 6000)
-        self.assertEqual(len(seen_names), 20)
+        self.assertEqual(len(seen_names), 60)
 
     # ------------------------------------------------------------------
-    # Live Companion Pet archetypes + Story v1 coexistence
+    # Live Companion Pet pool + Story v1 coexistence
     # ------------------------------------------------------------------
     def test_all_four_pet_archetypes_live_mechanics_with_story_v1(self):
-        self.assertEqual(len(STORY_ORDER), 9)
+        self.assertEqual(len(STORY_ORDER), 12)
         self.assertEqual(set(STORY_DEFS.keys()), set(STORY_ORDER))
-        self.assertTrue(all(p.archetype != "boss" for p in PET_DEFS.values()))
-        self.assertEqual(sum(1 for p in PET_DEFS.values() if p.archetype == "protector"), 5)
+        self.assertEqual(len(PET_DEFS), 60)
+        self.assertEqual(sum(1 for p in PET_DEFS.values() if p.tier == "mythic"), 5)
 
-        # Protector Mythic pet: shield_keep_chance & daily_pct
-        fx_prot = compute_pet_effects("hac_long_vuc_tham", 10, 5)
-        self.assertAlmostEqual(fx_prot["shield_keep_chance"], 0.52)
-        self.assertEqual(fx_prot["daily_pct"], 60)
+        fx_m = compute_pet_effects("indescribable_distance", 50)
+        self.assertAlmostEqual(fx_m["atk_pct"], 13.0)
+        self.assertAlmostEqual(fx_m["cdmg_pct"], 20.0)
 
         with self.db._lock, self.db._connect(write=True) as conn:
             self.db._ensure_pet_profile_row(conn, str(self.gid), str(self.uid), 1000)
-            for pid in ("hac_long_vuc_tham", "than_thu_tran_kho", "thien_su_thoi_gian"):
+            for pid in ("olaf", "yuumi", "indescribable_distance"):
                 conn.execute(
-                    "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, obtained_at, updated_at) VALUES (?, ?, ?, 10, 0, 5, 1000, 1000)",
+                    "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, count, obtained_at, updated_at) VALUES (?, ?, ?, 50, 0, 1, 1, 1000, 1000)",
                     (str(self.gid), str(self.uid), pid),
                 )
 
-        # 1. Protector Pet boosts /daily reward (+60%) & keeps Rob Shield intact
-        self.db.equip_pet(self.gid, self.uid, "hac_long_vuc_tham")
-        daily_res = self.db.claim_daily(
-            self.gid, self.uid, base=250, streak_bonus=50, streak_cap=700, today_override="2026-12-10"
-        )
-        self.assertEqual(daily_res["reward"], 400)  # 250 * 1.60
-
-        robber_id = 8888
-        self.db.credit(self.gid, robber_id, 5000)
-        self.db.credit(self.gid, self.uid, 5000)
-        self.db.seed_default_shop_items(self.gid)
-        self.db.grant_inventory_by_effect(self.gid, self.uid, "rob_shield", 1)
-        rob_res = self.db.execute_rob(
-            self.gid,
-            robber_id,
-            self.uid,
-            success=True,
-            steal_pct=20,
-            fine_pct=25,
-            min_target_wallet=100,
-            cooldown_sec=60,
-            shield_block_chance=1.0,
-            rng=_ZeroRng(),
-        )
-        self.assertTrue(rob_res["shield_triggered"])
-        self.assertTrue(rob_res["shield_kept"])
-        self.assertEqual(rob_res["shield_remaining"], 1)
-
-        # 2. Guard Pet boosts bank_cap_pct and reduces rob loss
-        self.db.equip_pet(self.gid, self.uid, "than_thu_tran_kho")
+        self.db.equip_pet(self.gid, self.uid, "olaf")
+        self.db.equip_pet(self.gid, self.uid, "yuumi")
+        self.db.equip_pet(self.gid, self.uid, "indescribable_distance")
         bonuses = self.db.get_pet_bonuses(self.gid, self.uid)
-        self.assertGreater(bonuses["bank_cap_pct"], 0)
-        self.assertGreater(bonuses["rob_loss_reduce_pct"], 0)
-
-        # 3. Mystic Pet boosts cultivation EXP and triggers extra digestion on /work tick
-        self.db.equip_pet(self.gid, self.uid, "thien_su_thoi_gian")
+        self.assertGreater(bonuses["pet_work_pct"], 0)
+        self.assertGreater(bonuses["exp_pct"], 0)
+        self.assertGreater(bonuses["atk_pct"], 0)
         exp_res = self.db.add_cultivation_exp(self.gid, self.uid, 100)
         self.assertGreater(exp_res["added_exp"], 100)
-
-        self.db.set_mundane_job(self.gid, self.uid, "dunggay")
-        with self.db._lock, self.db._connect(write=True) as conn:
-            conn.execute(
-                "UPDATE user_pathways SET pathway_id = 'fool', sequence_num = 9, digestion = 10 WHERE guild_id = ? AND user_id = ?",
-                (str(self.gid), str(self.uid)),
-            )
-        tick = self.db.process_work_pathway_tick(
-            self.gid,
-            self.uid,
-            digestion_chance=0.0,
-            rng=_ZeroRng(),
-        )
-        self.assertEqual(tick["pet_extra_digestion"], 2)
-        self.assertEqual(tick["digestion_added"], 2)
 
     # ------------------------------------------------------------------
     # Config invariants, zero-rate roll, 0 coin upgrade, read-only queries
@@ -360,10 +315,10 @@ class TestCompanionPetsAndStoryV1Migration(unittest.TestCase):
                 (str(self.gid), str(self.uid)),
             )
             conn.execute(
-                "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, obtained_at, updated_at) VALUES (?, ?, 'chuot_quan_net', 1, 15, 1, 1000, 1000)",
+                "INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, count, obtained_at, updated_at) VALUES (?, ?, 'olaf', 1, 15, 1, 1, 1000, 1000)",
                 (str(self.gid), str(self.uid)),
             )
-        upg = self.db.upgrade_pet_with_essence(self.gid, self.uid, "chuot_quan_net")
+        upg = self.db.upgrade_pet_with_essence(self.gid, self.uid, "olaf")
         self.assertEqual(upg["coin_spent"], 0)
         self.assertEqual(upg["new_level"], 2)
         self.assertEqual(upg["pet"]["exp"], 15)

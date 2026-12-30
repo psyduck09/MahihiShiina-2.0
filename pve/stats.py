@@ -85,6 +85,8 @@ def aggregate_character_stats(
     level: int,
     school_id: str | None,
     equipped_items: list[dict[str, Any]] | dict[str, dict[str, Any]],
+    *,
+    pet_bonuses: dict[str, Any] | None = None,
 ) -> CharacterStats:
     """Gộp toàn bộ chỉ số gốc, trang bị, đặc tính binh khí, Lưu Phái, Set và Unique."""
     gd = get_game_data()
@@ -253,6 +255,24 @@ def aggregate_character_stats(
             ecode = scfg["bonus_4"].get("effect_code")
             if ecode and ecode not in effect_codes:
                 effect_codes.append(str(ecode))
+
+    # 5b. Chỉ số PvE và Unique Skill từ Companion đang trang bị (tối đa 3 con)
+    if pet_bonuses:
+        for pk, sk in (
+            ("atk_pct", "atk_pct"),
+            ("hp_pct", "hp_pct"),
+            ("def_pct", "def_pct"),
+            ("spd", "spd"),
+            ("crit_pct", "crit"),
+            ("cdmg_pct", "cdmg"),
+        ):
+            pv = float(pet_bonuses.get(pk, 0.0) or 0.0)
+            if pv > 0.0:
+                _add_mod(sk, pv)
+        for p_skill in (pet_bonuses.get("active_skills") or ()):
+            code = f"pet_skill_{p_skill}"
+            if code not in effect_codes:
+                effect_codes.append(code)
 
     # 6. Nhân % tổng và áp trần chỉ số
     final_hp = max(1, round(flat_hp * (1.0 + pct_hp / 100.0)))

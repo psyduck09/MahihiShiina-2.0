@@ -357,6 +357,11 @@ def calc_hit_damage(
         eff_atk = max(1.0, float(attacker.atk) * (1.0 + atk_up) * (1.0 - atk_down))
 
     eff_crit = float(attacker.crit)
+    eff_cdmg = float(attacker.cdmg)
+    # Companion Mythic — Indescribable Distance: mỗi stack chí mạng +2.5% TLBK & +5% STBK (cap 10 stack)
+    if not att_enemy and "pet_skill_crit_ramp" in attacker.effect_codes and attacker.pet_crit_ramp_stacks > 0:
+        eff_crit = min(100.0, eff_crit + attacker.pet_crit_ramp_stacks * 2.5)
+        eff_cdmg += attacker.pet_crit_ramp_stacks * 5.0
     if (
         att_enemy
         and abyss_affixes
@@ -377,12 +382,22 @@ def calc_hit_damage(
     mitigation = eff_def / (eff_def + 100.0 + 10.0 * max(1, int(attacker.level)))
 
     is_crit = False
-    if force_crit:
+    # Companion Mythic — Final Dragon of Apocalypse: kỹ năng đầu tiên trong trận chắc chắn chí mạng + STBK = 2*TLBK
+    if (
+        is_skill
+        and not att_enemy
+        and "pet_skill_first_skill_guaranteed_crit" in attacker.effect_codes
+        and not attacker.pet_first_skill_used
+    ):
+        attacker.pet_first_skill_used = True
+        is_crit = True
+        eff_cdmg += eff_crit * 2.0
+    elif force_crit:
         is_crit = True
     elif allow_crit and r.uniform(0.0, 100.0) < eff_crit:
         is_crit = True
 
-    crit_mult = (float(attacker.cdmg) / 100.0) if is_crit else 1.0
+    crit_mult = (eff_cdmg / 100.0) if is_crit else 1.0
     variance = r.uniform(0.95, 1.05) if use_variance else 1.0
     boss_mult = (1.0 + float(attacker.boss_dmg)) if defender.is_boss else 1.0
 
@@ -460,6 +475,11 @@ def _check_player_low_hp_and_lethal(state: BattleState) -> bool:
                 p.revive_used = True
                 p.cur_hp = 1
                 state.add_log("Áo Thạch Tâm kích hoạt! Giữ lại 1 Sinh Lực cuối cùng.")
+                return False
+            if "pet_skill_revive_1hp" in p.effect_codes:
+                p.revive_used = True
+                p.cur_hp = 1
+                state.add_log("Ma Trận Điều Hành Vĩnh Cửu kích hoạt! Hồi sinh với 1 Sinh Lực.")
                 return False
         p.cur_hp = 0
         state.status = "lost"
@@ -606,8 +626,10 @@ def _apply_damage_to_enemy(
         if eff_ls > 0:
             _heal_unit(p, actual * eff_ls, is_player=True, abyss_affixes=state.abyss_affixes)
 
-    # Hook chí mạng của Lưu Phái, Boss, Set/Unique và Linh Văn
+    # Hook chí mạng của Lưu Phái, Boss, Set/Unique, Companion và Linh Văn
     if is_crit:
+        if "pet_skill_crit_ramp" in p.effect_codes and p.pet_crit_ramp_stacks < 10:
+            p.pet_crit_ramp_stacks += 1
         if p.school_id == "kiem_tu":
             _heal_unit(p, p.max_hp * 0.03, is_player=True, abyss_affixes=state.abyss_affixes)
         if "unique_am_da_song_kiem" in p.effect_codes:
@@ -645,6 +667,16 @@ def _apply_damage_to_enemy(
         if ref_rate > 0:
             ref_dmg = max(1, round(actual * ref_rate))
             _apply_damage_to_player(state, ref_dmg, allow_reflect=False, rng=r)
+
+    # Companion Mythic — Divine Skull of Indulgence: kết liễu kẻ địch còn dưới 5% HP (trừ World Boss / Hung Thú)
+    if (
+        state.mode != "raid"
+        and b.cur_hp > 0
+        and b.cur_hp < b.max_hp * 0.05
+        and "pet_skill_execute_below_5pct" in p.effect_codes
+    ):
+        b.cur_hp = 0
+        state.add_log(f"Divine Skull of Indulgence kết liễu tức thì {b.name} (<5% HP)!")
 
     if state.status == "active" and b.cur_hp <= 0 and state.mode != "raid":
         _handle_enemy_defeated(state)

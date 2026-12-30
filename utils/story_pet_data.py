@@ -1,12 +1,12 @@
-"""Static definitions & math for Companion Pets (/pet).
+"""Static definitions & math for the 60-Companion System (/pet).
 
-Pure Python module (zero `disnake` dependencies) used by `EconomyDB`,
-economy/cultivation/pathway hooks, and automated unit tests.
+Pure Python module (zero `disnake` dependencies) used by `EconomyDB`, `PveDB`,
+economy/cultivation/pathway/combat hooks, and automated unit tests.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import random
 from typing import Any
 
@@ -19,8 +19,11 @@ def _cfg_val(cfg: dict[str, Any] | None, key: str, default: Any) -> Any:
 
 
 # ==============================================================================
-# COMPANION PET SYSTEM (HỆ THỐNG LINH THÚ ĐỒNG HÀNH — 20 LOÀI = 5 BẬC x 4 HỆ)
+# COMPANION SYSTEM — 60 COMPANIONS (20 Common, 15 Rare, 12 Epic, 8 Leg, 5 Mythic)
 # ==============================================================================
+
+PET_MAX_LEVEL = 50
+PET_DEFAULT_MAX_SLOTS = 3
 
 PET_TIER_META: dict[str, dict[str, Any]] = {
     "common": {"name": "Phổ Thông", "tag": "[Phổ Thông]", "order": 1, "default_rate": 58.9, "dupe_essence": 5, "upg_mult": 1.0, "color": 0x94A3B8},
@@ -30,34 +33,65 @@ PET_TIER_META: dict[str, dict[str, Any]] = {
     "mythic": {"name": "Thần Thoại", "tag": "[Thần Thoại]", "order": 5, "default_rate": 0.1, "dupe_essence": 350, "upg_mult": 5.0, "color": 0xEF4444},
 }
 
+PET_STAT_LABELS: dict[str, tuple[str, str]] = {
+    # Farm stats: (label, suffix)
+    "work_pct": ("Thưởng /work", "%"),
+    "work_cd_pct": ("Giảm CD /work", "%"),
+    "pet_exp_pct": ("EXP Companion", "%"),
+    "exp_pct": ("Tu Vi", "%"),
+    "linh_tran_pct": ("Linh Trần", "%"),
+    "huyen_thiet_pct": ("Huyền Thiết", "%"),
+    "linh_van_thach_pct": ("Linh Văn Thạch", "%"),
+    # PvE combat stats
+    "atk_pct": ("Công PvE", "%"),
+    "hp_pct": ("Máu PvE", "%"),
+    "def_pct": ("Thủ PvE", "%"),
+    "spd": ("Tốc PvE", ""),
+    "crit_pct": ("TLBK PvE", "%"),
+    "cdmg_pct": ("STBK PvE", "%"),
+}
+
+FARM_STAT_KEYS: tuple[str, ...] = (
+    "work_pct",
+    "work_cd_pct",
+    "pet_exp_pct",
+    "exp_pct",
+    "linh_tran_pct",
+    "huyen_thiet_pct",
+    "linh_van_thach_pct",
+)
+
+PVE_STAT_KEYS: tuple[str, ...] = (
+    "atk_pct",
+    "hp_pct",
+    "def_pct",
+    "spd",
+    "crit_pct",
+    "cdmg_pct",
+)
+
 PET_ARCHETYPE_LABELS: dict[str, str] = {
-    "work": "Hệ Phụ Việc (Lương /work & /daily)",
-    "protector": "Hệ Hộ Pháp (Giữ Khiên & Thưởng /daily)",
-    "guard": "Hệ Hộ Gia (Ngân hàng & Giảm mất /rob)",
-    "mystic": "Hệ Linh Cảm (Tu Vi & Tiêu hóa Ma Dược)",
+    "farm": "Hệ Farm & Tài Nguyên",
+    "hybrid": "Hệ Đa Năng (Farm + PvE)",
+    "pve": "Hệ Chiến Đấu PvE",
 }
 
-# Star bonus table: Lv.10 (+45%) + 5★ (+55%) = exact 2.00x base stats!
-PET_STAR_BONUS: dict[int, float] = {
-    1: 0.00,
-    2: 0.12,
-    3: 0.25,
-    4: 0.39,
-    5: 0.55,
+MYTHIC_SKILL_DESCRIPTIONS: dict[str, str] = {
+    "crit_ramp": "Mỗi lần chí mạng trong trận tăng +2.5% TLBK và +5% STBK (tối đa 10 cộng dồn).",
+    "tenth_roll_x5": "Khi đang trang bị: mỗi lượt quay Companion thứ 10, tỉ lệ ra Legendary và Mythic được x5.",
+    "first_skill_guaranteed_crit": "Kỹ năng kích hoạt lần đầu tiên trong trận chắc chắn chí mạng và nhận thêm STBK = 2× TLBK.",
+    "execute_below_5pct": "Gây sát thương khiến kẻ địch còn dưới 5% HP sẽ lập tức kết liễu (không áp dụng Hung Thú).",
+    "revive_1hp": "Trong PvE, lần đầu chết trong trận sẽ hồi sinh với 1 HP (1 lần/trận).",
 }
 
-# Passive EXP needed to reach next level automatically via /work & /daily
+# Đường cong EXP từ Lv 1 -> Lv 49 (max Lv 50)
 PET_EXP_PER_LEVEL: dict[int, int] = {
-    1: 20,
-    2: 30,
-    3: 45,
-    4: 65,
-    5: 90,
-    6: 120,
-    7: 155,
-    8: 195,
-    9: 240,
+    lv: int(20 + 8 * (lv - 1) + 0.5 * (lv - 1) * (lv - 1))
+    for lv in range(1, PET_MAX_LEVEL)
 }
+
+# Giữ tương thích ngược với code cũ nếu có import PET_STAR_BONUS
+PET_STAR_BONUS: dict[int, float] = {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0}
 
 
 @dataclass(frozen=True)
@@ -65,39 +99,135 @@ class PetDef:
     id: str
     name: str
     tier: str       # "common" | "rare" | "epic" | "legendary" | "mythic"
-    archetype: str  # "work" | "protector" | "guard" | "mystic"
-    base_val: float
-    sec_val: int    # Secondary effect (% daily bonus for protector, rob defense for guard, extra digestion chance for mystic)
-    lore: str
+    archetype: str  # "farm" | "hybrid" | "pve"
+    stats: dict[str, float] = field(default_factory=dict)
+    unique_skill: str | None = None
+    lore: str = ""
 
 
-PET_DEFS: dict[str, PetDef] = {
-    # --- COMMON (58.9%) ---
-    "chuot_quan_net": PetDef("chuot_quan_net", "Chuột Xám Gầm Máy 14", "common", "work", 4.0, 0, "Chuyên nhặt tiền lẻ rơi dưới gầm bàn phím quán Dũng Gầy."),
-    "qua_den_hem_nho": PetDef("qua_den_hem_nho", "Quạ Đen Đèn Dầu", "common", "protector", 6.0, 6, "Đậu trên vai cảnh báo sớm giúp bảo toàn Khiên và nhặt quà điểm danh."),
-    "cho_co_giu_ngo": PetDef("cho_co_giu_ngo", "Chó Cỏ Trông Ngõ", "common", "guard", 6.0, 4, "Sủa vang mỗi khi có bóng kẻ trộm lảng vảng gần két sắt."),
-    "buom_suong_trang": PetDef("buom_suong_trang", "Bướm Đêm Sương Trắng", "common", "mystic", 5.0, 5, "Phấn cánh lấp lánh giúp tâm trí tĩnh lặng khi tu luyện."),
-    # --- RARE (30.0%) ---
-    "meo_muop_thu_ngan": PetDef("meo_muop_thu_ngan", "Mèo Mướp Quầy Thu Ngân", "rare", "work", 8.0, 0, "Vẫy chân gọi khách chốt đơn đều đặn cho chủ nhân."),
-    "soi_xam_hoi_nuoc": PetDef("soi_xam_hoi_nuoc", "Chó Săn Phố Hơi Nước", "rare", "protector", 10.0, 10, "Linh thú tuần đêm hộ giá Khiên bảo vệ và tiếp sức mỗi ngày."),
-    "rua_dong_co": PetDef("rua_dong_co", "Rùa Đồng Khắc Chữ", "rare", "guard", 10.0, 7, "Mai đồng nặng trịch đè chặt nắp rương tài sản."),
-    "hac_giay_linh_cam": PetDef("hac_giay_linh_cam", "Hạc Giấy Linh Cảm", "rare", "mystic", 9.0, 8, "Gấp từ trang nhật ký cổ dẫn lối linh tính tiêu hóa Ma Dược."),
-    # --- EPIC / TÍM (10.0%) ---
-    "tinh_linh_dong_xu": PetDef("tinh_linh_dong_xu", "Tinh Linh Đồng Xu Bạc", "epic", "work", 13.0, 0, "Mỗi bước chân đều ngân lên tiếng leng keng của vận may tài chính."),
-    "linh_kenh_gac_dem": PetDef("linh_kenh_gac_dem", "Linh Khuyển Gác Đêm", "epic", "protector", 15.0, 15, "Trấn thủ quanh chủ nhân, giữ nguyên Khiên bảo vệ và ban lộc điểm danh."),
-    "tuong_da_ho_phap": PetDef("tuong_da_ho_phap", "Thạch Sư Khế Ước", "epic", "guard", 14.0, 10, "Tượng sư tử đá sống dậy trấn giữ két ngân hàng của gia chủ."),
-    "ho_diep_mong_canh": PetDef("ho_diep_mong_canh", "Hồ Điệp Mộng Cảnh", "epic", "mystic", 14.0, 12, "Đôi cánh dệt từ mộng cảnh giúp hấp thu Tu Vi và Ma Dược êm ái."),
-    # --- LEGENDARY / CAM (1.0%) ---
-    "dokkaebi_tui_vang": PetDef("dokkaebi_tui_vang", "Tiểu Dokkaebi Thương Nhân", "legendary", "work", 20.0, 0, "Quản lý Kênh Tinh Lưu thu nhỏ chuyên chiết khấu hoa hồng hậu hĩnh."),
-    "hoa_tien_thu_orv": PetDef("hoa_tien_thu_orv", "Hoa Tiên Thú Shin Yoosung", "legendary", "protector", 20.0, 22, "Linh thú huyền thoại kết màn chắn bảo toàn Khiên và nâng thưởng mỗi ngày."),
-    "khe_uoc_anh_tho_nu": PetDef("khe_uoc_anh_tho_nu", "Hắc Báo Bảo Kê Phố Ngầm", "legendary", "guard", 18.0, 13, "Ngay cả đạo chích lão luyện cũng phải chùn tay trước đôi mắt vàng rực."),
-    "con_roi_suong_xam": PetDef("con_roi_suong_xam", "Linh Thể Trên Sương Xám", "legendary", "mystic", 19.0, 16, "Sinh vật từ cung điện cổ trên biển sương mù dẫn dắt linh hồn thăng hoa."),
-    # --- MYTHIC / ĐỎ (0.1%) ---
-    "bihyeong_tinh_luu": PetDef("bihyeong_tinh_luu", "Đại Dokkaebi Bihyeong", "mythic", "work", 28.0, 0, "Trực tiếp mở luồng tài trợ Kênh Tinh Lưu đổ cơn mưa Coin về ví bạn."),
-    "hac_long_vuc_tham": PetDef("hac_long_vuc_tham", "Ấu Long Hắc Hỏa Vực Thẳm", "mythic", "protector", 26.0, 30, "Vảy rồng hắc hỏa hộ giá Khiên khó vỡ và nhân mạnh bổng lộc /daily!"),
-    "than_thu_tran_kho": PetDef("than_thu_tran_kho", "Cự Thú Nuốt Chửng Hư Không", "mythic", "guard", 22.0, 16, "Giấu trọn kho bạc của bạn vào chiều không gian thứ tư bất khả xâm phạm."),
-    "thien_su_thoi_gian": PetDef("thien_su_thoi_gian", "Quạ Một Mắt Kính Độc Nhãn", "mythic", "mystic", 24.0, 20, "Đeo chiếc kính một mắt pha lê ăn cắp thời gian giúp Tu Vi & Tiêu Hóa bứt tốc."),
-}
+def _p(
+    pid: str,
+    name: str,
+    tier: str,
+    archetype: str,
+    stats: dict[str, float],
+    lore: str = "",
+    unique_skill: str | None = None,
+) -> PetDef:
+    return PetDef(id=pid, name=name, tier=tier, archetype=archetype, stats=stats, unique_skill=unique_skill, lore=lore)
+
+
+PET_DEFS: dict[str, PetDef] = {p.id: p for p in (
+    # ======================== COMMON (20 con — 1 dòng Farm) ========================
+    _p("olaf", "Olaf", "common", "farm", {"work_pct": 3.0}, "Người tuyết chăm chỉ thích những cái ôm ấm áp."),
+    _p("sven", "Sven", "common", "farm", {"work_cd_pct": 2.0}, "Chú tuần lộc chạy băng nhanh giúp rút ngắn thời gian nghỉ."),
+    _p("hilichurl", "Hilichurl", "common", "farm", {"huyen_thiet_pct": 4.0}, "Cư dân Teyvat chăm chỉ nhặt nhạnh Huyền Thiết."),
+    _p("bangboo", "Bangboo", "common", "farm", {"pet_exp_pct": 5.0}, "Trợ lý thông minh chuyên hỗ trợ huấn luyện Companion."),
+    _p("ran_doc", "Rắn độc", "common", "farm", {"linh_tran_pct": 4.0}, "Lẩn khuất trong bụi rậm gom nhặt Linh Trần."),
+    _p("penguin_tft", "Penguin tft", "common", "farm", {"work_pct": 3.0}, "Linh thú cày vàng miệt mài trên bàn cờ nhân phẩm."),
+    _p("robe", "Robe", "common", "farm", {"exp_pct": 4.0}, "Chiếc áo choàng mang linh khí hỗ trợ tu luyện."),
+    _p("cyrup", "Cyrup", "common", "farm", {"pet_exp_pct": 5.0}, "Bạn đồng hành nhiệt huyết giúp tăng tốc EXP Companion."),
+    _p("pollux", "Pollux", "common", "farm", {"exp_pct": 4.0}, "Ánh sao song tử bồi đắp Tu Vi mỗi ngày."),
+    _p("lunar_slime", "Lunar Slime", "common", "farm", {"linh_tran_pct": 4.0}, "Slime ánh trăng hấp thụ tinh hoa Linh Trần."),
+    _p("wubbaboo", "Wubbaboo", "common", "farm", {"work_cd_pct": 2.0}, "Sinh vật năng lượng lơ lửng giúp hồi sức nhanh sau ca làm."),
+    _p("thu_dai_dia", "Thú đại địa", "common", "farm", {"huyen_thiet_pct": 4.0}, "Đào bới lòng đất tìm kiếm mỏ Huyền Thiết."),
+    _p("garmentmaker", "Garmentmaker", "common", "farm", {"work_pct": 3.0}, "Người thợ may cần mẫn tăng năng suất làm việc."),
+    _p("gromp", "Gromp", "common", "farm", {"linh_tran_pct": 4.0}, "Cóc rừng Summoner's Rift rớt thêm Linh Trần."),
+    _p("replica", "Replica", "common", "farm", {"linh_van_thach_pct": 3.0}, "Bản sao cơ khí hỗ trợ khắc Linh Văn Thạch."),
+    _p("shenron", "Shenron", "common", "farm", {"exp_pct": 4.0}, "Rồng thần bản thường ban thêm Tu Vi cho người có duyên."),
+    _p("eous", "Eous", "common", "farm", {"work_cd_pct": 2.0}, "Dẫn đường chuẩn xác giúp hoàn thành công việc nhanh hơn."),
+    _p("seelie", "Seelie", "common", "farm", {"linh_van_thach_pct": 3.0}, "Tiên linh dẫn lối tới kho báu Linh Văn Thạch."),
+    _p("axolotl", "Axolotl", "common", "farm", {"pet_exp_pct": 5.0}, "Kỳ nhông đáng yêu tiếp thêm động lực cho cả đội Companion."),
+    _p("catcake", "Catcake", "common", "farm", {"work_pct": 3.0}, "Bánh mèo ngọt ngào giúp tăng thưởng /work."),
+
+    # ======================== RARE (15 con — 2 Farm hoặc 1 Farm + 1 PvE) ========================
+    _p("dan_chu", "Dân chủ", "rare", "farm", {"work_pct": 4.0, "work_cd_pct": 2.5}, "Tinh thần tự do dân chủ, làm việc hăng say không mệt mỏi."),
+    _p("yuumi", "Yuumi", "rare", "farm", {"pet_exp_pct": 6.0, "exp_pct": 5.0}, "Cô mèo pháp sư bám vai chủ nhân buff cả Tu Vi lẫn EXP pet."),
+    _p("little_ica", "Little Ica", "rare", "farm", {"exp_pct": 5.0, "linh_tran_pct": 5.0}, "Chú ngựa nhỏ dịu dàng thu gom linh khí và Linh Trần."),
+    _p("eevee", "Eevee", "rare", "farm", {"pet_exp_pct": 6.0, "work_pct": 4.0}, "Linh thú tiến hóa đa dạng giúp farm cực kỳ hiệu quả."),
+    _p("gordo_slime", "Gordo Slime", "rare", "farm", {"linh_tran_pct": 5.0, "huyen_thiet_pct": 5.0}, "Slime khổng lồ chứa đầy kho báu nguyên liệu PvE."),
+    _p("pompom", "Pompom", "rare", "farm", {"work_pct": 4.0, "linh_van_thach_pct": 4.0}, "Trưởng tàu Astral Express chăm chỉ gom tiền và Linh Văn Thạch."),
+    _p("kuuhenki", "Kuuhenki", "rare", "farm", {"exp_pct": 5.0, "linh_van_thach_pct": 4.0}, "Tinh linh cổ xưa dẫn dắt Tu Vi và Linh Văn."),
+    _p("warden", "Warden", "rare", "hybrid", {"huyen_thiet_pct": 5.0, "hp_pct": 3.0}, "Kẻ gác đền vực sâu với sinh lực dồi dào."),
+    _p("pea_shooter", "Pea shooter", "rare", "hybrid", {"work_pct": 4.0, "atk_pct": 2.5}, "Bắn đậu liên thanh giữ vườn và tăng nhẹ Công PvE."),
+    _p("bazooka", "bazooka", "rare", "hybrid", {"huyen_thiet_pct": 5.0, "cdmg_pct": 4.0}, "Hỏa lực mạnh mẽ gia tăng Sát Thương Bạo Kích."),
+    _p("panda_jjk", "Panda jjk", "rare", "hybrid", {"exp_pct": 5.0, "def_pct": 2.5}, "Chú hài ba lõi vững chắc giúp tăng Thủ PvE."),
+    _p("aquila", "Aquila", "rare", "hybrid", {"work_cd_pct": 2.5, "spd": 1.5}, "Đôi cánh chim ưng tăng tốc độ ra đòn và rút ngắn CD."),
+    _p("kaisel", "Kaisel", "rare", "hybrid", {"linh_tran_pct": 5.0, "spd": 1.5}, "Phi long bóng tối chao liệng với tốc độ vượt trội."),
+    _p("voidgrubs", "Voidgrubs", "rare", "hybrid", {"linh_van_thach_pct": 4.0, "crit_pct": 1.5}, "Ấu trùng Hư Không hỗ trợ phá giáp và tăng TLBK."),
+    _p("baron_nashor", "Baron Nashor", "rare", "hybrid", {"huyen_thiet_pct": 5.0, "atk_pct": 2.5}, "Quái vật hang Baron ban cường hóa Công PvE."),
+
+    # ======================== EPIC (12 con — 2F+1PvE hoặc 1F+2PvE) ========================
+    _p("bihyung", "Bihyung", "epic", "hybrid", {"work_pct": 5.0, "exp_pct": 7.0, "crit_pct": 2.0}, "Dokkaebi quản lý kênh Tinh Lưu, tài trợ Coin và Tu Vi."),
+    _p("paimon", "Paimon", "epic", "hybrid", {"work_pct": 5.0, "pet_exp_pct": 8.0, "spd": 2.0}, "Lương thực khẩn cấp số một kiêm hướng dẫn viên mẫn cán."),
+    _p("super_shenron", "Super Shenron", "epic", "hybrid", {"exp_pct": 7.0, "linh_van_thach_pct": 5.0, "hp_pct": 4.0}, "Siêu Rồng Thần vũ trụ ban phước sinh lực và Tu Vi."),
+    _p("rong_trang_mat_xanh", "Rồng trắng mắt xanh", "epic", "hybrid", {"huyen_thiet_pct": 6.0, "atk_pct": 3.5, "cdmg_pct": 6.0}, "Huyền thoại hủy diệt với sát thương bạo kích áp đảo."),
+    _p("ghidorah", "Ghidorah", "epic", "hybrid", {"linh_tran_pct": 6.0, "atk_pct": 3.5, "hp_pct": 4.0}, "Rồng ba đầu ngoài hành tinh công thủ toàn diện."),
+    _p("reze", "Reze", "epic", "hybrid", {"work_cd_pct": 3.0, "crit_pct": 2.0, "cdmg_pct": 6.0}, "Bùng nổ chớp nhoáng với chỉ số bạo kích cực cao."),
+    _p("gun_devil", "Gun Devil", "epic", "hybrid", {"huyen_thiet_pct": 6.0, "atk_pct": 3.5, "crit_pct": 2.0}, "Quỷ Súng mang hỏa lực áp chế mọi mục tiêu."),
+    _p("ber", "Ber", "epic", "hybrid", {"linh_tran_pct": 6.0, "spd": 2.0, "atk_pct": 3.5}, "Kiến vương bóng tối tốc chiến tốc thắng."),
+    _p("acnologia", "Acnologia", "epic", "hybrid", {"linh_van_thach_pct": 5.0, "atk_pct": 3.5, "def_pct": 3.5}, "Hắc Long Vương chế ngự cả tấn công lẫn phòng thủ."),
+    _p("epic_placeholder_29", "Linh Thú Bí Ẩn #29", "epic", "hybrid", {"work_cd_pct": 3.0, "huyen_thiet_pct": 6.0, "def_pct": 3.5}, "Slot Epic #29 đang chờ cập nhật tên chính thức."),
+    _p("epic_placeholder_30", "Linh Thú Bí Ẩn #30", "epic", "hybrid", {"pet_exp_pct": 8.0, "linh_tran_pct": 6.0, "hp_pct": 4.0}, "Slot Epic #30 đang chờ cập nhật tên chính thức."),
+    _p("epic_placeholder_31", "Linh Thú Bí Ẩn #31", "epic", "hybrid", {"work_pct": 5.0, "spd": 2.0, "crit_pct": 2.0}, "Slot Epic #31 đang chờ cập nhật tên chính thức."),
+
+    # ======================== LEGENDARY (8 con — 1 Farm + 3 PvE) ========================
+    _p("mem", "Mem", "legendary", "hybrid", {"pet_exp_pct": 10.0, "spd": 3.0, "crit_pct": 3.0, "hp_pct": 5.5}, "Sinh linh ký ức nâng đỡ đồng hành và đẩy nhịp trận đấu."),
+    _p("irontomb", "Irontomb", "legendary", "hybrid", {"huyen_thiet_pct": 8.0, "def_pct": 5.0, "hp_pct": 5.5, "atk_pct": 5.0}, "Pháo đài sắt bất khả xâm phạm trên chiến trường."),
+    _p("the_truth", "The Truth", "legendary", "hybrid", {"exp_pct": 10.0, "atk_pct": 5.0, "crit_pct": 3.0, "cdmg_pct": 8.0}, "Chân Lý tuyệt đối khuếch đại toàn diện sát thương chí mạng."),
+    _p("chan_lo", "Chan lò", "legendary", "hybrid", {"work_pct": 7.0, "atk_pct": 5.0, "spd": 3.0, "cdmg_pct": 8.0}, "Tốc độ và bạo kích bùng nổ kèm năng suất cày tiền đỉnh cao."),
+    _p("cuu_vi", "Cửu vĩ", "legendary", "hybrid", {"linh_tran_pct": 8.0, "atk_pct": 5.0, "hp_pct": 5.5, "crit_pct": 3.0}, "Hồ ly chín đuôi với nguồn chakra và sinh lực khổng lồ."),
+    _p("kakuja_dragon", "Kakuja Dragon", "legendary", "hybrid", {"linh_van_thach_pct": 7.0, "atk_pct": 5.0, "def_pct": 5.0, "cdmg_pct": 8.0}, "Cự long Kakuja công thủ kiên cường, sát thương bạo kích sắc bén."),
+    _p("rift_herald", "Rift Herald", "legendary", "hybrid", {"huyen_thiet_pct": 8.0, "hp_pct": 5.5, "def_pct": 5.0, "spd": 3.0}, "Sứ Giả Khe Nứt càn lướt bền bỉ trên mọi tầng tháp."),
+    _p("scuttle_crab", "Scuttle Crab", "legendary", "hybrid", {"work_cd_pct": 4.0, "spd": 3.0, "def_pct": 5.0, "hp_pct": 5.5}, "Cua Kỳ Cục né tránh thần sầu, tăng tốc và chống chịu cực tốt."),
+
+    # ======================== MYTHIC (5 con — 5 PvE + Unique Skill) ========================
+    _p(
+        "indescribable_distance",
+        "Indescribable Distance",
+        "mythic",
+        "pve",
+        {"atk_pct": 6.5, "crit_pct": 4.0, "cdmg_pct": 10.0, "spd": 4.0, "hp_pct": 7.0},
+        "Cự ly bất khả miêu tả — càng đánh càng bạo kích điên cuồng.",
+        unique_skill="crit_ramp",
+    ),
+    _p(
+        "acid",
+        "Acid",
+        "mythic",
+        "pve",
+        {"atk_pct": 6.5, "def_pct": 6.5, "hp_pct": 7.0, "spd": 4.0, "crit_pct": 4.0},
+        "Linh thú thần thoại khuếch đại vận may triệu hồi ở mỗi lượt thứ 10.",
+        unique_skill="tenth_roll_x5",
+    ),
+    _p(
+        "final_dragon_of_apocalypse",
+        "Final Dragon of Apocalypse",
+        "mythic",
+        "pve",
+        {"atk_pct": 11.5, "crit_pct": 4.0, "cdmg_pct": 10.0, "spd": 4.0},
+        "Chung Cực Long Khải Huyền — đòn kỹ năng mở màn hủy diệt tuyệt đối.",
+        unique_skill="first_skill_guaranteed_crit",
+    ),
+    _p(
+        "divine_skull_of_indulgence",
+        "Divine Skull of Indulgence",
+        "mythic",
+        "pve",
+        {"atk_pct": 6.5, "crit_pct": 4.0, "cdmg_pct": 10.0, "def_pct": 6.5, "hp_pct": 7.0},
+        "Thần Cốt Phóng Túng — kết liễu tức thì mọi kẻ địch dưới 5% HP.",
+        unique_skill="execute_below_5pct",
+    ),
+    _p(
+        "ma_tran_dieu_hanh_vinh_cuu",
+        "Ma trận điều hành vĩnh cửu",
+        "mythic",
+        "pve",
+        {"hp_pct": 7.0, "def_pct": 6.5, "spd": 4.0, "atk_pct": 6.5, "cdmg_pct": 10.0},
+        "Cỗ máy vĩnh cửu đảo ngược cái chết lần đầu trong mỗi trận PvE.",
+        unique_skill="revive_1hp",
+    ),
+)}
 
 PET_ORDER: tuple[str, ...] = tuple(PET_DEFS.keys())
 
@@ -115,19 +245,21 @@ def get_pet_def(pet_id: str | None) -> PetDef | None:
 
 def compute_pet_multiplier(
     level: int,
-    stars: int,
+    stars: int = 1,
     *,
     story_boost_pct: int = 0,
+    synergy_boost_pct: int = 0,
     effect_scale_pct: int = 100,
 ) -> float:
-    """At Lv.1 & 1★ -> 1.00x; at Lv.10 (+45%) & 5★ (+55%) -> exact 2.00x (before story_boost_pct)."""
-    lv = max(1, min(10, int(level)))
-    st = max(1, min(5, int(stars)))
-    raw_mult = 1.0 + 0.05 * (lv - 1) + PET_STAR_BONUS[st]
+    """Lv.1 -> 1.00x; mỗi cấp +2%; tối đa Lv.50 -> đúng 2.00x chỉ số cơ bản."""
+    lv = max(1, min(PET_MAX_LEVEL, int(level)))
+    base_mult = 2.0 if lv >= PET_MAX_LEVEL else (1.0 + 0.02 * (lv - 1))
     if story_boost_pct > 0:
-        raw_mult *= 1.0 + max(0, int(story_boost_pct)) / 100.0
+        base_mult *= 1.0 + max(0, int(story_boost_pct)) / 100.0
+    if synergy_boost_pct > 0:
+        base_mult *= 1.0 + max(0, int(synergy_boost_pct)) / 100.0
     scale = max(0.5, min(2.0, float(effect_scale_pct) / 100.0))
-    return round(raw_mult * scale, 4)
+    return round(base_mult * scale, 4)
 
 
 def compute_pet_effects(
@@ -136,18 +268,18 @@ def compute_pet_effects(
     stars: int = 1,
     *,
     story_boost_pct: int = 0,
+    synergy_boost_pct: int = 0,
     effect_scale_pct: int = 100,
 ) -> dict[str, Any]:
+    """Tính chỉ số thực tế của 1 Companion ở cấp `level`."""
     pdef = get_pet_def(pet_id)
-    out = {
-        "work_pct": 0,
-        "daily_pct": 0,
-        "shield_keep_chance": 0.0,
-        "bank_cap_pct": 0,
-        "rob_loss_reduce_pct": 0,
-        "exp_pct": 0,
-        "extra_digestion_chance": 0.0,
-    }
+    out: dict[str, Any] = {k: 0.0 for k in (*FARM_STAT_KEYS, *PVE_STAT_KEYS)}
+    # Giữ các key tương thích ngược với caller cũ
+    out["daily_pct"] = 0
+    out["shield_keep_chance"] = 0.0
+    out["bank_cap_pct"] = 0
+    out["rob_loss_reduce_pct"] = 0
+    out["extra_digestion_chance"] = 0.0
     if pdef is None:
         return out
 
@@ -155,30 +287,159 @@ def compute_pet_effects(
         level,
         stars,
         story_boost_pct=story_boost_pct,
+        synergy_boost_pct=synergy_boost_pct,
         effect_scale_pct=effect_scale_pct,
     )
-    primary = pdef.base_val * mult
-    if pdef.archetype == "work":
-        out["work_pct"] = int(round(primary))
-        out["daily_pct"] = int(round(primary * 0.75))
-    elif pdef.archetype == "protector":
-        out["shield_keep_chance"] = round(min(0.65, primary / 100.0), 3)
-        out["daily_pct"] = int(round(pdef.sec_val * mult))
-    elif pdef.archetype == "guard":
-        out["bank_cap_pct"] = int(round(primary))
-        out["rob_loss_reduce_pct"] = min(30, int(round(pdef.sec_val * mult)))
-    elif pdef.archetype == "mystic":
-        out["exp_pct"] = int(round(primary))
-        out["extra_digestion_chance"] = round(min(0.45, (pdef.sec_val * mult) / 100.0), 3)
+    for k, base_val in pdef.stats.items():
+        if k in out:
+            out[k] = round(float(base_val) * mult, 2)
     return out
 
 
+def compute_companion_synergy_bonus(
+    equipped_pet_ids: list[str],
+    destiny_mods: dict[str, Any] | None = None,
+) -> tuple[int, list[str]]:
+    """Tính tổng % cộng hưởng từ các Nghịch Thiên Cải Mệnh Companion."""
+    mods = destiny_mods or {}
+    valid_defs = [PET_DEFS[pid] for pid in equipped_pet_ids if pid in PET_DEFS]
+    n = len(valid_defs)
+    if n == 0:
+        return 0, []
+
+    bonus_pct = 0
+    active_names: list[str] = []
+
+    # Cặp Đôi Hoàn Hảo: tối đa 2 slot, +50% (+75% nếu 2 con giống hệt nhau)
+    if int(mods.get("pet_max_slots_override", 0) or 0) == 2 and n <= 2:
+        if n == 2 and valid_defs[0].id == valid_defs[1].id:
+            add = int(mods.get("pet_duo_same_bonus_pct", 75) or 75)
+            bonus_pct += add
+            active_names.append(f"Cặp Đôi Hoàn Hảo (+{add}%)")
+        else:
+            add = int(mods.get("pet_duo_bonus_pct", 50) or 50)
+            bonus_pct += add
+            active_names.append(f"Cặp Đôi Hoàn Hảo (+{add}%)")
+
+    # Chung Tay Góp Sức: 3 pet khác tier -> +30%
+    if int(mods.get("pet_synergy_diff_tiers_pct", 0) or 0) > 0 and n == 3:
+        if len({d.tier for d in valid_defs}) == 3:
+            add = int(mods["pet_synergy_diff_tiers_pct"])
+            bonus_pct += add
+            active_names.append(f"Chung Tay Góp Sức (+{add}%)")
+
+    # Chiến Hữu Tốt Nhất: 3 pet giống hệt nhau -> +30%
+    if int(mods.get("pet_synergy_same_trio_pct", 0) or 0) > 0 and n == 3:
+        if len({d.id for d in valid_defs}) == 1:
+            add = int(mods["pet_synergy_same_trio_pct"])
+            bonus_pct += add
+            active_names.append(f"Chiến Hữu Tốt Nhất (+{add}%)")
+
+    return bonus_pct, active_names
+
+
+def aggregate_equipped_companions(
+    equipped_entries: list[dict[str, Any]],
+    *,
+    destiny_mods: dict[str, Any] | None = None,
+    story_pet_stat_pct: int = 0,
+    effect_scale_pct: int = 100,
+) -> dict[str, Any]:
+    """Tổng hợp chỉ số Farm, PvE và Unique Skill từ tối đa 3 Companion đang trang bị."""
+    max_slots = 2 if int((destiny_mods or {}).get("pet_max_slots_override", 0) or 0) == 2 else PET_DEFAULT_MAX_SLOTS
+    clipped = [e for e in equipped_entries if e.get("pet_id") in PET_DEFS][:max_slots]
+    pet_ids = [str(e["pet_id"]) for e in clipped]
+    synergy_pct, synergy_names = compute_companion_synergy_bonus(pet_ids, destiny_mods)
+
+    totals: dict[str, float] = {k: 0.0 for k in (*FARM_STAT_KEYS, *PVE_STAT_KEYS)}
+    active_skills: set[str] = set()
+    equipped_details: list[dict[str, Any]] = []
+
+    for entry in clipped:
+        pid = str(entry["pet_id"])
+        lv = max(1, min(PET_MAX_LEVEL, int(entry.get("level", 1))))
+        pdef = PET_DEFS[pid]
+        fx = compute_pet_effects(
+            pid,
+            lv,
+            story_boost_pct=story_pet_stat_pct,
+            synergy_boost_pct=synergy_pct,
+            effect_scale_pct=effect_scale_pct,
+        )
+        for k in totals:
+            totals[k] = round(totals[k] + float(fx.get(k, 0.0)), 2)
+        if pdef.unique_skill:
+            active_skills.add(pdef.unique_skill)
+        equipped_details.append(
+            {
+                "pet_id": pid,
+                "name": pdef.name,
+                "tier": pdef.tier,
+                "tier_tag": PET_TIER_META[pdef.tier]["tag"],
+                "level": lv,
+                "stars": int(entry.get("stars", 1)),
+                "unique_skill": pdef.unique_skill,
+                "effects": fx,
+            }
+        )
+
+    return {
+        # Farm keys (giữ tương thích tên cũ + bổ sung tên mới)
+        "pet_work_pct": round(totals["work_pct"], 2),
+        "pet_work_cd_pct": round(totals["work_cd_pct"], 2),
+        "pet_exp_pct": round(totals["pet_exp_pct"], 2),
+        "exp_pct": round(totals["exp_pct"], 2),
+        "linh_tran_pct": round(totals["linh_tran_pct"], 2),
+        "huyen_thiet_pct": round(totals["huyen_thiet_pct"], 2),
+        "linh_van_thach_pct": round(totals["linh_van_thach_pct"], 2),
+        # PvE combat keys
+        "atk_pct": round(totals["atk_pct"], 2),
+        "hp_pct": round(totals["hp_pct"], 2),
+        "def_pct": round(totals["def_pct"], 2),
+        "spd": round(totals["spd"], 2),
+        "crit_pct": round(totals["crit_pct"], 2),
+        "cdmg_pct": round(totals["cdmg_pct"], 2),
+        # Legacy compatibility keys (0 vì hệ mới chuyển sang Farm + PvE)
+        "pet_daily_pct": 0,
+        "shield_keep_chance": 0.0,
+        "bank_cap_pct": 0,
+        "rob_loss_reduce_pct": 0,
+        "pet_digestion_chance": 0.0,
+        # Metadata
+        "max_slots": max_slots,
+        "synergy_pct": synergy_pct,
+        "synergy_names": synergy_names,
+        "story_pet_stat_pct": int(story_pet_stat_pct),
+        "active_skills": sorted(active_skills),
+        "equipped_pets": equipped_details,
+        "equipped_pet": equipped_details[0] if equipped_details else None,
+    }
+
+
+def format_pet_stats_summary(fx: dict[str, Any], *, compact: bool = False) -> str:
+    """Hiển thị gọn các dòng chỉ số khác 0 của 1 Companion."""
+    parts: list[str] = []
+    for k in (*FARM_STAT_KEYS, *PVE_STAT_KEYS):
+        val = float(fx.get(k, 0.0) or 0.0)
+        if val <= 0.0:
+            continue
+        label, suffix = PET_STAT_LABELS[k]
+        num_str = f"{val:g}"
+        sign = "-" if k == "work_cd_pct" else "+"
+        if compact:
+            short = label.replace(" PvE", "").replace("Thưởng ", "")
+            parts.append(f"`{sign}{num_str}{suffix}` {short}")
+        else:
+            parts.append(f"`{sign}{num_str}{suffix}` {label}")
+    return ", ".join(parts) if parts else "*(Chưa có chỉ số)*"
+
+
 def compute_pet_upgrade_cost(tier: str, current_level: int, *, essence_base: int = 10, coin_base: int = 800) -> tuple[int, int]:
-    """Return (essence_cost, coin_cost) to upgrade from `current_level` -> `current_level + 1`."""
+    """Return (essence_cost, coin_cost) to upgrade from `current_level` -> `current_level + 1` (max Lv 50)."""
     t_mult = float(PET_TIER_META.get(tier, PET_TIER_META["common"])["upg_mult"])
-    lv = max(1, min(9, int(current_level)))
-    ess = max(1, int(round(essence_base * t_mult * (0.7 + 0.3 * lv))))
-    coins = max(0, int(round(coin_base * t_mult * lv)))
+    lv = max(1, min(PET_MAX_LEVEL - 1, int(current_level)))
+    ess = max(1, int(round(essence_base * t_mult * (0.5 + 0.12 * lv))))
+    coins = max(0, int(round(coin_base * t_mult * (0.4 + 0.15 * lv))))
     return ess, coins
 
 

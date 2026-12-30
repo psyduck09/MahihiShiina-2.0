@@ -123,6 +123,8 @@ class EconomyActivityEngine(commands.Cog):
             if cult_on:
                 base_exp = random.randint(10, 18)
                 self.db.add_cultivation_exp(message.guild.id, message.author.id, base_exp)
+            if config.is_feature_enabled("pets", True):
+                self.db.add_equipped_pets_exp(message.guild.id, message.author.id, 3, is_chat=True)
 
         try:
             await asyncio.to_thread(_credit_chat)

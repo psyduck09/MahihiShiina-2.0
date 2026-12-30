@@ -794,7 +794,12 @@ class ShopCommands(commands.Cog):
             story_mods = None
             if config.is_feature_enabled("stories", True):
                 story_mods = await asyncio.to_thread(self.db.get_story_modifiers, gid, uid)
-            work_cd = command_cooldown_seconds("work", mods, story_mods=story_mods)
+            pet_bonuses = await asyncio.to_thread(self.db.get_pet_bonuses, gid, uid)
+            pet_work_cd_pct = int(round(float(pet_bonuses.get("pet_work_cd_pct", 0.0) or 0.0)))
+            eff_work_mods = dict(mods)
+            if pet_work_cd_pct > 0:
+                eff_work_mods["work_cd_reduce_pct"] = int(eff_work_mods.get("work_cd_reduce_pct", 0)) + pet_work_cd_pct
+            work_cd = command_cooldown_seconds("work", eff_work_mods, story_mods=story_mods)
             now_ts = int(time.time())
             if wallet["last_work_ts"] <= 0 or (now_ts - wallet["last_work_ts"]) >= work_cd:
                 await send_error(inter, "Lệnh `/work` của bạn hiện đang **sẵn sàng** rồi, không cần tốn Cà Phê Tăng Ca!")

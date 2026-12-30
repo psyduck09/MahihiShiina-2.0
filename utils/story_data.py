@@ -65,6 +65,9 @@ STORY_ORDER: tuple[str, ...] = (
     "thoi_khong_cua_than",
     "diet_the_chan_dong",
     "chan_vuong_van_loi",
+    "muon_thu_hieu_trieu",
+    "loi_the_khong_phai",
+    "ngon_co_quy_tu",
 )
 
 LIE_EATER_ELIGIBLE_GAMES: frozenset[str] = frozenset(
@@ -170,6 +173,33 @@ STORY_DEFS: dict[str, StoryDef] = {
         lore="Chủ nhân của vạn lối đi — nắm giữ quyền năng mọi con đường và tự do chuyển đổi.",
         effect_summary="Nhận buff Danh Sách 3 của tất cả mọi Con Đường; chuyển đổi Con Đường hoàn toàn miễn phí.",
     ),
+    "muon_thu_hieu_trieu": StoryDef(
+        id="muon_thu_hieu_trieu",
+        name="Muôn Thú Hiệu Triệu",
+        available_tiers=(1, 2, 3, 4),
+        category="companion",
+        hidden_hint="Thu phục số lượng lớn Companion khác biệt trong bộ sưu tập.",
+        lore="Tiếng gọi hiệu triệu hàng chục linh thú cùng sát cánh bên chủ nhân.",
+        effect_summary="Tăng vĩnh viễn toàn bộ chỉ số của các Companion đang trang bị (+10% / +20% / +35% / +60%).",
+    ),
+    "loi_the_khong_phai": StoryDef(
+        id="loi_the_khong_phai",
+        name="Lời Thề Không Phai",
+        available_tiers=(2, 4),
+        category="companion",
+        hidden_hint="Ký kết khế ước với những Companion bậc Thần Thoại hiếm hoi nhất.",
+        lore="Khế ước vĩnh hằng giúp giảm chi phí mở cổng triệu hồi Companion.",
+        effect_summary="Giảm giá quay Companion (-150/lượt ở Huyền Thoại; -500/lượt ở Thần Thoại).",
+    ),
+    "ngon_co_quy_tu": StoryDef(
+        id="ngon_co_quy_tu",
+        name="Ngọn Cờ Quy Tụ",
+        available_tiers=(3,),
+        category="companion",
+        hidden_hint="Tạo nên kỳ tích triệu hồi ít nhất 2 Companion bậc Huyền Thoại trở lên trong cùng một lần quay x10.",
+        lore="Ngọn cờ dẫn đường thu hút những linh thú tối thượng quy tụ về dưới trướng.",
+        effect_summary="Nhân 1.5 lần tỉ lệ ra Companion bậc Legendary và Mythic vĩnh viễn.",
+    ),
 }
 
 _THRESHOLD_KEY_PREFIX: dict[str, str] = {
@@ -256,6 +286,14 @@ def format_story_effect(story_id: str, tier: int, cfg: dict[str, Any] | None = N
         return "+50% thưởng /work ở hệ số nhân bậc 3 (nhân độc lập sau Story)"
     if sid == "chan_vuong_van_loi":
         return "Nhận buff Danh Sách 3 của tất cả mọi Con Đường và chuyển đổi Con Đường miễn phí"
+    if sid == "muon_thu_hieu_trieu":
+        pct = {1: 10, 2: 20, 3: 35, 4: 60}.get(t, 10)
+        return f"Tăng +{pct}% toàn bộ chỉ số của Companion đang trang bị"
+    if sid == "loi_the_khong_phai":
+        disc = 500 if t >= 4 else 150
+        return f"Giảm {disc:,} SC mỗi lượt quay Companion"
+    if sid == "ngon_co_quy_tu":
+        return "Tỉ lệ ra Companion bậc Legendary và Mythic được x1.5"
     return ""
 
 
@@ -316,6 +354,12 @@ def compute_story_modifiers(
     has_all_paths_seq3 = clean_tiers.get("chan_vuong_van_loi", 0) >= 5
     free_pathway_switch = has_all_paths_seq3
 
+    mt_t = clean_tiers.get("muon_thu_hieu_trieu", 0)
+    pet_stat_pct = {1: 10, 2: 20, 3: 35, 4: 60}.get(mt_t, 0)
+    lt_t = clean_tiers.get("loi_the_khong_phai", 0)
+    pet_roll_discount_per_pull = 500 if lt_t >= 4 else (150 if lt_t >= 2 else 0)
+    pet_high_tier_rate_mult = 1.5 if clean_tiers.get("ngon_co_quy_tu", 0) >= 3 else 1.0
+
     if amp_mult > 1.0:
         if pve_win_profit_pct > 0:
             pve_win_profit_pct = int(round(pve_win_profit_pct * amp_mult))
@@ -332,6 +376,8 @@ def compute_story_modifiers(
             innate_amp_pct = int(round(innate_amp_pct * amp_mult))
         if tier3_work_pct > 0:
             tier3_work_pct = int(round(tier3_work_pct * amp_mult))
+        if pet_stat_pct > 0:
+            pet_stat_pct = int(round(pet_stat_pct * amp_mult))
 
     return {
         "pve_win_profit_pct": pve_win_profit_pct,
@@ -349,6 +395,9 @@ def compute_story_modifiers(
         "tier3_work_pct": tier3_work_pct,
         "has_all_paths_seq3": has_all_paths_seq3,
         "free_pathway_switch": free_pathway_switch,
+        "pet_stat_pct": pet_stat_pct,
+        "pet_roll_discount_per_pull": pet_roll_discount_per_pull,
+        "pet_high_tier_rate_mult": pet_high_tier_rate_mult,
         "story_amp_pct": round(float(story_amp_pct), 2),
         "highest_tier": highest_tier,
         "highest_tier_label": highest_tier_label,

@@ -10,6 +10,7 @@ import disnake
 from disnake.ext import commands
 
 import config
+from cogs.Economy.stories import announce_story_unlocks
 from utils.audit_logger import emit_log
 from utils.economy_db import (
     EconomyError,
@@ -18,12 +19,15 @@ from utils.economy_db import (
     get_economy_db,
 )
 from utils.story_pet_data import (
+    MYTHIC_SKILL_DESCRIPTIONS,
     PET_ARCHETYPE_LABELS,
     PET_DEFS,
+    PET_MAX_LEVEL,
     PET_ORDER,
     PET_TIER_META,
     compute_pet_effects,
     compute_pet_upgrade_cost,
+    format_pet_stats_summary,
 )
 from utils.ui import (
     EmbedPaginatorView,
@@ -66,25 +70,7 @@ def _cfg_val(cfg: dict[str, Any] | None, key: str, default: Any) -> Any:
 
 
 def format_pet_effect_line(archetype: str, fx: dict[str, Any], *, compact: bool = False) -> str:
-    if archetype == "work":
-        if compact:
-            return f"`+{fx['work_pct']}%` /work, `+{fx['daily_pct']}%` /daily"
-        return f"`+{fx['work_pct']}%` thu nhập `/work` & `+{fx['daily_pct']}%` thưởng `/daily`"
-    if archetype == "protector":
-        keep_pct = int(round(float(fx["shield_keep_chance"]) * 100))
-        if compact:
-            return f"`{keep_pct}%` giữ Khiên, `+{fx['daily_pct']}%` /daily"
-        return f"`{keep_pct}%` cơ hội giữ Khiên khi chặn & `+{fx['daily_pct']}%` thưởng `/daily`"
-    if archetype == "guard":
-        if compact:
-            return f"`+{fx['bank_cap_pct']}%` Bank, `-{fx['rob_loss_reduce_pct']}%` mất /rob"
-        return f"`+{fx['bank_cap_pct']}%` hạn mức Ngân hàng & giảm `{fx['rob_loss_reduce_pct']}%` coin bị `/rob`"
-    if archetype == "mystic":
-        dig_pct = int(round(float(fx["extra_digestion_chance"]) * 100))
-        if compact:
-            return f"`+{fx['exp_pct']}%` Tu Vi, `{dig_pct}%` +2% Tiêu Hóa"
-        return f"`+{fx['exp_pct']}%` Tu Vi nhận được & `{dig_pct}%` cơ hội cộng thêm `+2%` Tiêu Hóa khi `/work`"
-    return ""
+    return format_pet_stats_summary(fx, compact=compact)
 
 
 class PetRollAgainView(disnake.ui.View):
@@ -197,7 +183,7 @@ class PetCommands(commands.Cog):
         bag = await asyncio.to_thread(self.db.get_pet_bag, inter.guild.id, inter.author.id)
         choices: dict[str, str] = {}
         for p in bag["pets"]:
-            if int(p["level"]) >= 10:
+            if int(p["level"]) >= PET_MAX_LEVEL:
                 continue
             ess_c, coin_c = compute_pet_upgrade_cost(
                 p["tier"], p["level"], essence_base=ess_base, coin_base=coin_base
@@ -214,32 +200,38 @@ class PetCommands(commands.Cog):
         cap_l = int(_cfg_val(pet_cfg, "pity_legendary", 80))
         cap_m = int(_cfg_val(pet_cfg, "pity_mythic", 400))
 
-        eq_id = bag["equipped_pet_id"]
-        eq_item = next((x for x in bag["pets"] if x["pet_id"] == eq_id), None)
-        if eq_item is not None:
-            exp_txt = (
-                f"`{eq_item['exp']}/{eq_item['next_exp']} EXP`"
-                if eq_item["level"] < 10
-                else "`MAX Lv.10`"
-            )
-            eq_value = (
-                f"{eq_item['tier_tag']} **{eq_item['name']}** — **Lv.{eq_item['level']}** ({exp_txt}) • **{'★' * eq_item['stars']}**\n"
-                f"- **Hệ:** {PET_ARCHETYPE_LABELS[eq_item['archetype']]}\n"
-                f"- **Hiệu lực (`x{eq_item['multiplier']:.2f}`):** {format_pet_effect_line(eq_item['archetype'], eq_item['effects'])}\n"
-                f"*{eq_item['lore']}*"
-            )
+        eq_list = bag.get("equipped_pets") or []
+        max_slots = int(bag.get("max_slots", 3))
+        bonuses = bag.get("bonuses") or {}
+        if eq_list:
+            slot_lines: list[str] = []
+            for s_idx, eq_item in enumerate(eq_list, start=1):
+                sk_txt = ""
+                if eq_item.get("unique_skill"):
+                    sk_txt = f" • *{MYTHIC_SKILL_DESCRIPTIONS.get(eq_item['unique_skill'], '')}*"
+                slot_lines.append(
+                    f"`Slot {s_idx}` {eq_item['tier_tag']} **{eq_item['name']}** (**Lv.{eq_item['level']}**) — "
+                    f"{format_pet_stats_summary(eq_item['effects'], compact=True)}{sk_txt}"
+                )
+            syn_names = bonuses.get("synergy_names") or []
+            if syn_names:
+                slot_lines.append(f"**Cộng hưởng:** {', '.join(syn_names)}")
+            if int(bag.get("story_boost_pct", 0) or 0) > 0:
+                slot_lines.append(f"**Muôn Thú Hiệu Triệu:** `+{bag['story_boost_pct']}%` chỉ số Companion")
+            eq_value = "\n".join(slot_lines)[:1024]
         else:
-            eq_value = "*(Chưa chọn — dùng `/pet roll` hoặc `/pet equip`)*"
+            eq_value = "*(Chưa trang bị — dùng `/pet roll` hoặc `/pet equip`)*"
 
         pages = chunk_items(bag["pets"], 6) if bag["pets"] else [[]]
         embeds: list[disnake.Embed] = []
         total_pages = len(pages)
         for page_idx, chunk in enumerate(pages, start=1):
             embed = make_embed(
-                title=f"Khế Ước Linh Thú — {target.display_name}",
+                title=f"Khế Ước Companion — {target.display_name}",
                 description=(
                     f"Bộ sưu tập: **`{bag['owned_count']}/{bag['total_species']}`** loài • "
-                    f"Tổng lượt triệu hồi: **`{bag['total_rolls']:,}`**\n"
+                    f"Slot trang bị: **`{len(eq_list)}/{max_slots}`** • "
+                    f"Tổng lượt quay: **`{bag['total_rolls']:,}`**\n"
                     f"Tinh Hoa Linh Thú: **`{bag['essence']:,}`**\n"
                     f"Bảo hiểm: Tím **`{bag['pity_epic']}/{cap_e}`** • "
                     f"Cam **`{bag['pity_legendary']}/{cap_l}`** • "
@@ -251,25 +243,24 @@ class PetCommands(commands.Cog):
                 requester=requester,
                 footer=f"Trang {page_idx}/{total_pages} • Sở hữu {bag['owned_count']}/{bag['total_species']} loài",
             )
-            embed.add_field(name="Linh Thú Đang Đồng Hành", value=eq_value, inline=False)
+            embed.add_field(name=f"Companion Đang Đồng Hành ({len(eq_list)}/{max_slots})", value=eq_value, inline=False)
             if chunk:
-                list_lines = [
-                    (
-                        f"- {p['tier_tag']} **{p['name']}** (`Lv.{p['level']}` • `{'★' * p['stars']}`)"
-                        f"{' `[Đang dùng]`' if p['equipped'] else ''} — "
-                        f"{format_pet_effect_line(p['archetype'], p['effects'], compact=True)}"
+                list_lines = []
+                for p in chunk:
+                    eq_tag = f" `[Đang dùng x{p.get('equipped_copies', 1)}]`" if p["equipped"] else ""
+                    list_lines.append(
+                        f"- {p['tier_tag']} **{p['name']}** (`Lv.{p['level']}` • `x{p.get('count', 1)}`){eq_tag} — "
+                        f"{format_pet_stats_summary(p['effects'], compact=True)}"
                     )
-                    for p in chunk
-                ]
                 embed.add_field(
-                    name=f"Danh Sách Linh Thú ({(page_idx - 1) * 6 + 1}–{(page_idx - 1) * 6 + len(chunk)}/{bag['owned_count']})",
-                    value="\n".join(list_lines),
+                    name=f"Danh Sách Companion ({(page_idx - 1) * 6 + 1}–{(page_idx - 1) * 6 + len(chunk)}/{bag['owned_count']})",
+                    value="\n".join(list_lines)[:1024],
                     inline=False,
                 )
             else:
                 embed.add_field(
-                    name="Danh Sách Linh Thú",
-                    value="*Túi trống — dùng `/pet roll` để triệu hồi Linh Thú đầu tiên!*",
+                    name="Danh Sách Companion",
+                    value="*Túi trống — dùng `/pet roll` để triệu hồi Companion đầu tiên!*",
                     inline=False,
                 )
             embeds.append(embed)
@@ -348,11 +339,9 @@ class PetCommands(commands.Cog):
             t_order = PET_TIER_META[item["tier"]]["order"]
             best_order = max(best_order, t_order)
             if item["status"] == "new":
-                st_txt = "**[MỚI — 1★]**"
-            elif item["status"] == "star_up":
-                st_txt = f"**[TĂNG SAO -> {'★' * item['stars_after']}]**"
+                st_txt = "**[MỚI — x1]**"
             else:
-                st_txt = f"*[Trùng 5★ -> +{item['essence_gained']} Tinh Hoa]*"
+                st_txt = f"*[Trùng x{item.get('count_after', 2)} -> +{item['essence_gained']} Tinh Hoa]*"
             prefix = f"`{idx:02d}.` " if count > 1 else "- "
             lines.append(f"{prefix}{item['tier_tag']} **{item['name']}** — {st_txt}")
 
@@ -394,6 +383,17 @@ class PetCommands(commands.Cog):
             except Exception:
                 view.message = None
 
+        story_unlocks = res.get("story_unlocks") or []
+        if story_unlocks and config.is_feature_enabled("stories", True):
+            await announce_story_unlocks(
+                self.bot,
+                inter.channel,
+                inter.guild.id,
+                inter.author,
+                story_unlocks,
+                source="pet_roll",
+            )
+
     @commands.slash_command(name="pet", description="Hệ thống Linh Thú Đồng Hành — Triệu hồi Khế Ước, tăng sao và nâng cấp")
     async def pet_group(self, inter: disnake.ApplicationCommandInteraction):
         pass
@@ -430,52 +430,54 @@ class PetCommands(commands.Cog):
         else:
             await inter.response.send_message(embed=embeds[0], view=EmbedPaginatorView(embeds, author_id=inter.author.id))
 
-    @pet_group.sub_command(name="equip", description="Chọn 1 Linh Thú đi theo đồng hành (nhận EXP tự động khi /work và /daily)")
+    @pet_group.sub_command(name="equip", description="Trang bị Companion vào 1 trong 3 slot (tối đa 3 con, hỗ trợ mặc trùng nếu có >= 2 bản sao)")
     async def pet_equip(
         self,
         inter: disnake.ApplicationCommandInteraction,
         pet_id: str = commands.Param(
             autocomplete=_autocomplete_owned_pets,
-            description="Chọn Linh Thú muốn đồng hành (hoặc 'clear' để cho nghỉ)",
+            description="Chọn Companion muốn đồng hành (hoặc 'clear' để tháo)",
+        ),
+        slot: int = commands.Param(
+            default=None,
+            ge=1,
+            le=3,
+            description="Vị trí slot (1, 2 hoặc 3; bỏ trống = tự điền slot trống)",
         ),
     ):
         if not await self._ensure_enabled(inter):
             return
         try:
-            bag = await asyncio.to_thread(self.db.equip_pet, inter.guild.id, inter.author.id, pet_id)
+            bag = await asyncio.to_thread(self.db.equip_pet, inter.guild.id, inter.author.id, pet_id, slot=slot)
         except EconomyError as exc:
             await send_error(inter, str(exc))
             return
 
-        eq_id = bag["equipped_pet_id"]
-        if not eq_id:
+        eq_list = bag.get("equipped_pets") or []
+        if not eq_list:
             await inter.response.send_message(
-                embed=info_embed("Đã Cho Linh Thú Nghỉ Ngơi", "Hiện không có Linh Thú nào đi theo bạn.", requester=inter.author)
+                embed=info_embed("Đã Cho Companion Nghỉ Ngơi", "Hiện không có Companion nào đang đồng hành.", requester=inter.author)
             )
             return
 
-        pet_cfg = config.get_setting("PET_CONFIG", {}) or {}
-        exp_w = int(_cfg_val(pet_cfg, "exp_work", 8))
-        exp_d = int(_cfg_val(pet_cfg, "exp_daily", 12))
-        p = next(x for x in bag["pets"] if x["pet_id"] == eq_id)
+        lines = [
+            f"`Slot {i}` {p['tier_tag']} **{p['name']}** (**Lv.{p['level']}**) — {format_pet_stats_summary(p['effects'], compact=True)}"
+            for i, p in enumerate(eq_list, start=1)
+        ]
         embed = success_embed(
-            "Đã Triệu Hồi Linh Thú Đồng Hành",
-            (
-                f"{p['tier_tag']} **{p['name']}** (**Lv.{p['level']}** • **{'★' * p['stars']}**) đã bắt đầu đi theo bạn!\n\n"
-                f"- **Hiệu lực:** {format_pet_effect_line(p['archetype'], p['effects'])}\n"
-                f"- Linh Thú sẽ tự động nhận EXP khi bạn dùng `/work` (`+{exp_w}`) và `/daily` (`+{exp_d}`)."
-            ),
+            f"Đội Hình Companion ({len(eq_list)}/{bag.get('max_slots', 3)} Slot)",
+            "\n".join(lines),
             requester=inter.author,
         )
         await inter.response.send_message(embed=embed)
 
-    @pet_group.sub_command(name="upgrade", description="Dùng Tinh Hoa Linh Thú và Coin để nâng cấp nhanh cho Linh Thú (tối đa Lv.10)")
+    @pet_group.sub_command(name="upgrade", description="Dùng Tinh Hoa và Coin để nâng cấp nhanh cho Companion (tối đa Lv.50)")
     async def pet_upgrade(
         self,
         inter: disnake.ApplicationCommandInteraction,
         pet_id: str = commands.Param(
             autocomplete=_autocomplete_upgradable_pets,
-            description="Chọn Linh Thú muốn nâng cấp",
+            description="Chọn Companion muốn nâng cấp",
         ),
     ):
         if not await self._ensure_enabled(inter):
@@ -491,30 +493,30 @@ class PetCommands(commands.Cog):
 
         p = res["pet"]
         embed = success_embed(
-            "Nâng Cấp Linh Thú Thành Công",
+            "Nâng Cấp Companion Thành Công",
             (
-                f"{p['tier_tag']} **{p['name']}** đã đột phá từ **Lv.{res['old_level']} -> Lv.{res['new_level']}** (**{'★' * p['stars']}**)!\n\n"
+                f"{p['tier_tag']} **{p['name']}** đã lên cấp **Lv.{res['old_level']} -> Lv.{res['new_level']}**!\n\n"
                 f"- **Tiêu hao:** `-{res['essence_spent']:,}` Tinh Hoa & `-{fmt_coins(res['coin_spent'])}`\n"
                 f"- **Còn lại:** `{res['essence_after']:,}` Tinh Hoa • Ví: **{fmt_coins(res['balance_after'])}**\n"
-                f"- **Hiệu lực mới (`x{p['multiplier']:.2f}`):** {format_pet_effect_line(p['archetype'], p['effects'])}"
+                f"- **Hiệu lực mới (`x{p['multiplier']:.2f}`):** {format_pet_stats_summary(p['effects'])}"
             ),
             requester=inter.author,
         )
         await inter.response.send_message(embed=embed)
 
-    @pet_group.sub_command(name="codex", description="Xem sổ tay 20 loài Linh Thú và bảng tỉ lệ triệu hồi hiện hành")
+    @pet_group.sub_command(name="codex", description="Xem sổ tay 60 Companion và bảng tỉ lệ triệu hồi hiện hành")
     async def pet_codex(
         self,
         inter: disnake.ApplicationCommandInteraction,
         tier: str = commands.Param(
             default="all",
             choices={
-                "Tất cả 5 bậc (20 loài)": "all",
-                "[Phổ Thông]": "common",
-                "[Hiếm]": "rare",
-                "[Sử Thi - Tím]": "epic",
-                "[Huyền Thoại - Cam]": "legendary",
-                "[Thần Thoại - Đỏ]": "mythic",
+                "Tất cả 5 bậc (60 loài)": "all",
+                "[Phổ Thông - 20]": "common",
+                "[Hiếm - 15]": "rare",
+                "[Sử Thi - 12]": "epic",
+                "[Huyền Thoại - 8]": "legendary",
+                "[Thần Thoại - 5]": "mythic",
             },
             description="Lọc theo bậc hiếm",
         ),
@@ -532,41 +534,45 @@ class PetCommands(commands.Cog):
         p_scale = max(50, min(200, int(_cfg_val(pet_cfg, "effect_scale_pct", 100))))
         c1 = int(_cfg_val(pet_cfg, "roll_1_cost", 1500))
         c10 = int(_cfg_val(pet_cfg, "roll_10_cost", 13500))
-        disc_txt = ""
-        if c1 > 0 and c10 < c1 * 10:
-            disc_pct = int(round((1.0 - c10 / (c1 * 10.0)) * 100))
-            disc_txt = f"giảm {disc_pct}% & "
-
-        embed = make_embed(
-            title="Sổ Tay Linh Thú Đồng Hành (20 Loài)",
-            description=(
-                f"Phí triệu hồi: **`{fmt_coins(c1)}`** / x1 • **`{fmt_coins(c10)}`** / x10 *({disc_txt}tối thiểu Hiếm+)*\n"
-                "Trùng loài tự động tăng sao (**1★ -> 5★**); ở **Lv.10 + 5★** Linh Thú đạt đúng **`x2.00`** chỉ số gốc!\n"
-            ),
-            color=PET_TIER_META[tier]["color"] if tier in PET_TIER_META else Theme.PRIMARY,
-            requester=inter.author,
-        )
 
         target_tiers = [tier] if tier in PET_TIER_META else list(PET_TIER_META.keys())
+        embeds: list[disnake.Embed] = []
         for t_key in target_tiers:
             t_meta = PET_TIER_META[t_key]
-            t_lines: list[str] = []
-            for pid in PET_ORDER:
-                pdef = PET_DEFS[pid]
-                if pdef.tier != t_key:
-                    continue
-                fx_base = compute_pet_effects(pid, 1, 1, effect_scale_pct=p_scale)
-                fx_max = compute_pet_effects(pid, 10, 5, effect_scale_pct=p_scale)
-                t_lines.append(
-                    f"- **{pdef.name}** (`{pid}`): {format_pet_effect_line(pdef.archetype, fx_base, compact=True)} "
-                    f"*(Max: {format_pet_effect_line(pdef.archetype, fx_max, compact=True)})*"
+            tier_pids = [pid for pid in PET_ORDER if PET_DEFS[pid].tier == t_key]
+            chunks = chunk_items(tier_pids, 8)
+            for c_idx, pid_chunk in enumerate(chunks, start=1):
+                lines: list[str] = []
+                for pid in pid_chunk:
+                    pdef = PET_DEFS[pid]
+                    fx_base = compute_pet_effects(pid, 1, effect_scale_pct=p_scale)
+                    fx_max = compute_pet_effects(pid, PET_MAX_LEVEL, effect_scale_pct=p_scale)
+                    sk_line = (
+                        f"\n  ↳ *Skill:* {MYTHIC_SKILL_DESCRIPTIONS.get(pdef.unique_skill, '')}"
+                        if pdef.unique_skill
+                        else ""
+                    )
+                    lines.append(
+                        f"- **{pdef.name}** (`{pid}`): {format_pet_stats_summary(fx_base, compact=True)} "
+                        f"*(Lv.50: {format_pet_stats_summary(fx_max, compact=True)})*{sk_line}"
+                    )
+                emb = make_embed(
+                    title=f"Sổ Tay Companion — {t_meta['tag']} ({rates[t_key]:g}%)",
+                    description=(
+                        f"Phí triệu hồi: **`{fmt_coins(c1)}`** / x1 • **`{fmt_coins(c10)}`** / x10 • "
+                        f"Trang bị tối đa **3** Companion • Max **Lv.50** (`x2.00` chỉ số gốc).\n\n"
+                        + "\n".join(lines)
+                    )[:4096],
+                    color=t_meta["color"],
+                    requester=inter.author,
+                    footer=f"Bậc {t_meta['name']} ({c_idx}/{len(chunks)}) • Tổng {len(PET_DEFS)} Companion",
                 )
-            embed.add_field(
-                name=f"{t_meta['tag']} — Tỉ lệ: {rates[t_key]:g}% (Trùng 5★: +{t_meta['dupe_essence']} Tinh Hoa)",
-                value="\n".join(t_lines),
-                inline=False,
-            )
-        await inter.response.send_message(embed=embed)
+                embeds.append(emb)
+
+        if len(embeds) == 1:
+            await inter.response.send_message(embed=embeds[0])
+        else:
+            await inter.response.send_message(embed=embeds[0], view=EmbedPaginatorView(embeds, author_id=inter.author.id))
 
     @pet_group.sub_command(
         name="config",

@@ -797,14 +797,16 @@ class EconomyCommands(commands.Cog):
                 )
                 embed.add_field(name="Câu Chuyện (/story)", value=story_txt, inline=True)
         pet_bonuses = await asyncio.to_thread(self.db.get_pet_bonuses, inter.guild.id, target.id)
-        if pet_bonuses["equipped_pet"] is not None:
-            ep = pet_bonuses["equipped_pet"]
+        eq_pets = pet_bonuses.get("equipped_pets") or ([] if pet_bonuses.get("equipped_pet") is None else [pet_bonuses["equipped_pet"]])
+        if eq_pets:
+            pet_lines = [
+                f"{p['tier_tag']} **{p['name']}** (Lv.{p['level']})"
+                for p in eq_pets
+            ]
+            max_slots = int(pet_bonuses.get("max_slots", 3) or 3)
             embed.add_field(
-                name="Linh Thú Đồng Hành (/pet)",
-                value=(
-                    f"{ep['tier_tag']} **{ep['name']}**\n"
-                    f"Cấp **Lv.{ep['level']}** • **{'★' * int(ep['stars'])}**"
-                ),
+                name=f"Đồng Hành ({len(eq_pets)}/{max_slots} ô • /pet)",
+                value="\n".join(pet_lines),
                 inline=True,
             )
         cccd_loan = await asyncio.to_thread(self.db.get_cccd_loan, inter.guild.id, target.id)
@@ -944,11 +946,15 @@ class EconomyCommands(commands.Cog):
 
         w_min = int(eco_cfg.get("work_min", 80))
         w_max = int(eco_cfg.get("work_max", 180))
-        cd_red = int(mods.get("work_cd_reduce_pct", 0)) if cult_on else 0
+        pet_work_cd_pct = int(round(float(pet_bonuses.get("pet_work_cd_pct", 0.0) or 0.0)))
+        eff_work_mods = dict(mods) if cult_on else {}
+        if pet_work_cd_pct > 0:
+            eff_work_mods["work_cd_reduce_pct"] = int(eff_work_mods.get("work_cd_reduce_pct", 0)) + pet_work_cd_pct
+        cd_red = int(eff_work_mods.get("work_cd_reduce_pct", 0))
         story_cd_min = int(story_mods.get("work_cd_reduce_min", 0)) if stories_on else 0
         cd = command_cooldown_seconds(
             "work",
-            mods,
+            eff_work_mods,
             story_mods=story_mods if stories_on else None,
             iron_shoe_stacks=iron_stacks,
         )

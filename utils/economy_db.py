@@ -62,8 +62,10 @@ from utils.story_data import (
 from utils.story_pet_data import (
     PET_DEFS,
     PET_EXP_PER_LEVEL,
+    PET_MAX_LEVEL,
     PET_TIER_META,
     PETS_BY_TIER,
+    aggregate_equipped_companions,
     compute_pet_effects,
     compute_pet_multiplier,
     compute_pet_upgrade_cost,
@@ -791,6 +793,26 @@ class EconomyDB:
                 conn.execute("ALTER TABLE shop_items ADD COLUMN effect_code TEXT")
             if "effect_meta" not in cols:
                 conn.execute("ALTER TABLE shop_items ADD COLUMN effect_meta TEXT")
+            # Migration Phase 2: Companion 3 slots, copy count & chat EXP daily cap
+            pp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_pet_profile)").fetchall()}
+            if "equipped_pets_json" not in pp_cols:
+                conn.execute("ALTER TABLE user_pet_profile ADD COLUMN equipped_pets_json TEXT NOT NULL DEFAULT '[]'")
+                conn.execute(
+                    """
+                    UPDATE user_pet_profile
+                    SET equipped_pets_json = json_array(equipped_pet_id)
+                    WHERE equipped_pet_id IS NOT NULL AND equipped_pet_id != ''
+                    """
+                )
+            if "chat_exp_date" not in pp_cols:
+                conn.execute("ALTER TABLE user_pet_profile ADD COLUMN chat_exp_date TEXT")
+            if "chat_exp_today" not in pp_cols:
+                conn.execute("ALTER TABLE user_pet_profile ADD COLUMN chat_exp_today INTEGER NOT NULL DEFAULT 0")
+            if "last_chat_pet_exp_ts" not in pp_cols:
+                conn.execute("ALTER TABLE user_pet_profile ADD COLUMN last_chat_pet_exp_ts INTEGER NOT NULL DEFAULT 0")
+            up_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_pets)").fetchall()}
+            if "count" not in up_cols:
+                conn.execute("ALTER TABLE user_pets ADD COLUMN count INTEGER NOT NULL DEFAULT 1")
             # One-time rename/price sync for previously seeded mute_special_30m item
             conn.execute(
                 """
@@ -6832,6 +6854,25 @@ class EconomyDB:
             ).fetchone()
         return row
 
+    @staticmethod
+    def _parse_equipped_pets(p_prof: sqlite3.Row | None) -> list[str]:
+        if p_prof is None:
+            return []
+        raw_json = p_prof["equipped_pets_json"] if "equipped_pets_json" in p_prof.keys() else None
+        if raw_json:
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, list):
+                    valid = [str(x) for x in parsed if str(x) in PET_DEFS]
+                    if valid:
+                        return valid[:3]
+            except Exception:
+                pass
+        legacy = p_prof["equipped_pet_id"] if "equipped_pet_id" in p_prof.keys() else None
+        if legacy and str(legacy) in PET_DEFS:
+            return [str(legacy)]
+        return []
+
     def _add_equipped_pet_exp_locked(
         self,
         conn: sqlite3.Connection,
@@ -6839,49 +6880,85 @@ class EconomyDB:
         uid: str,
         exp_gain: int,
         now: int,
+        *,
+        is_chat: bool = False,
     ) -> dict[str, Any] | None:
         if not config.is_feature_enabled("pets", True) or int(exp_gain) <= 0:
             return None
-        p_prof = conn.execute(
-            "SELECT equipped_pet_id FROM user_pet_profile WHERE guild_id = ? AND user_id = ?",
-            (gid, uid),
-        ).fetchone()
-        if p_prof is None or not p_prof["equipped_pet_id"]:
+        p_prof = self._ensure_pet_profile_row(conn, gid, uid, now)
+        eq_ids = self._parse_equipped_pets(p_prof)
+        if not eq_ids:
             return None
-        pid = str(p_prof["equipped_pet_id"])
-        pet_row = conn.execute(
-            "SELECT level, exp, stars FROM user_pets WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
-            (gid, uid, pid),
-        ).fetchone()
-        if pet_row is None:
-            return None
-        old_lv = int(pet_row["level"])
-        if old_lv >= 10:
-            return None
+
+        # Chống spam chat: cooldown 60s & cap 100 EXP/ngày (giờ VN)
+        if is_chat:
+            last_ts = int(p_prof["last_chat_pet_exp_ts"] or 0)
+            if last_ts > 0 and (now - last_ts) < 60:
+                return None
+            today_vn = self._today_vn(now)
+            cur_date = str(p_prof["chat_exp_date"] or "")
+            used_today = int(p_prof["chat_exp_today"] or 0) if cur_date == today_vn else 0
+            if used_today >= 100:
+                return None
+            exp_gain = min(int(exp_gain), 100 - used_today)
+            conn.execute(
+                "UPDATE user_pet_profile SET chat_exp_date = ?, chat_exp_today = ?, last_chat_pet_exp_ts = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
+                (today_vn, used_today + exp_gain, now, now, gid, uid),
+            )
+
         pw_effects = self._get_effective_pathway_effects_locked(conn, gid, uid)
-        pet_exp_pct = max(0.0, float(pw_effects.get("pet_exp_bonus_pct", 0.0)))
-        eff_gain = max(1, int(round(int(exp_gain) * (1.0 + pet_exp_pct / 100.0))))
-        lv = old_lv
-        exp = int(pet_row["exp"]) + eff_gain
-        while lv < 10 and exp >= PET_EXP_PER_LEVEL.get(lv, 9999):
-            exp -= PET_EXP_PER_LEVEL[lv]
-            lv += 1
-        if lv >= 10:
-            exp = 0
-        conn.execute(
-            "UPDATE user_pets SET level = ?, exp = ?, updated_at = ? WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
-            (lv, exp, now, gid, uid, pid),
+        bonuses = self._get_pet_bonuses_locked(conn, gid, uid)
+        total_exp_pct = max(0.0, float(pw_effects.get("pet_exp_bonus_pct", 0.0))) + max(
+            0.0, float(bonuses.get("pet_exp_pct", 0.0))
         )
-        if lv > old_lv:
-            pdef = get_pet_def(pid)
-            return {
-                "pet_id": pid,
-                "pet_name": pdef.name if pdef else pid,
-                "old_level": old_lv,
-                "new_level": lv,
-                "stars": int(pet_row["stars"]),
-            }
-        return None
+        eff_gain = max(1, int(round(int(exp_gain) * (1.0 + total_exp_pct / 100.0))))
+
+        first_level_up: dict[str, Any] | None = None
+        for pid in dict.fromkeys(eq_ids):
+            pet_row = conn.execute(
+                "SELECT level, exp, stars FROM user_pets WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
+                (gid, uid, pid),
+            ).fetchone()
+            if pet_row is None:
+                continue
+            old_lv = int(pet_row["level"])
+            if old_lv >= PET_MAX_LEVEL:
+                continue
+            lv = old_lv
+            exp = int(pet_row["exp"]) + eff_gain
+            while lv < PET_MAX_LEVEL and exp >= PET_EXP_PER_LEVEL.get(lv, 999999):
+                exp -= PET_EXP_PER_LEVEL[lv]
+                lv += 1
+            if lv >= PET_MAX_LEVEL:
+                exp = 0
+            conn.execute(
+                "UPDATE user_pets SET level = ?, exp = ?, updated_at = ? WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
+                (lv, exp, now, gid, uid, pid),
+            )
+            if lv > old_lv and first_level_up is None:
+                pdef = get_pet_def(pid)
+                first_level_up = {
+                    "pet_id": pid,
+                    "pet_name": pdef.name if pdef else pid,
+                    "old_level": old_lv,
+                    "new_level": lv,
+                    "stars": int(pet_row["stars"]),
+                }
+        return first_level_up
+
+    def add_equipped_pets_exp(
+        self,
+        guild_id: int | str,
+        user_id: int | str,
+        base_exp: int,
+        *,
+        is_chat: bool = False,
+    ) -> dict[str, Any] | None:
+        """Cộng EXP cho toàn bộ Companion đang trang bị (hỗ trợ chat, PvE tháp/vực/hung thú)."""
+        gid, uid = str(guild_id), str(user_id)
+        now = int(time.time())
+        with self._lock, self._connect(write=True) as conn:
+            return self._add_equipped_pet_exp_locked(conn, gid, uid, int(base_exp), now, is_chat=is_chat)
 
     def _get_pet_bonuses_locked(
         self,
@@ -6891,58 +6968,46 @@ class EconomyDB:
     ) -> dict[str, Any]:
         pet_cfg = config.get_setting("PET_CONFIG", {}) or {}
         p_scale = max(50, min(200, _cfg_int(pet_cfg, "effect_scale_pct", 100)))
-        out: dict[str, Any] = {
-            "pet_work_pct": 0,
-            "pet_daily_pct": 0,
-            "shield_keep_chance": 0.0,
-            "bank_cap_pct": 0,
-            "rob_loss_reduce_pct": 0,
-            "exp_pct": 0,
-            "pet_digestion_chance": 0.0,
-            "equipped_pet": None,
-        }
         if not config.is_feature_enabled("pets", True):
-            return out
+            return aggregate_equipped_companions([], effect_scale_pct=p_scale)
 
         p_prof = conn.execute(
-            "SELECT equipped_pet_id FROM user_pet_profile WHERE guild_id = ? AND user_id = ?",
+            "SELECT equipped_pet_id, equipped_pets_json FROM user_pet_profile WHERE guild_id = ? AND user_id = ?",
             (gid, uid),
         ).fetchone()
-        if p_prof is not None and p_prof["equipped_pet_id"]:
-            pid = str(p_prof["equipped_pet_id"])
-            pdef = get_pet_def(pid)
-            p_row = conn.execute(
-                "SELECT level, exp, stars FROM user_pets WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
-                (gid, uid, pid),
-            ).fetchone()
-            if pdef is not None and p_row is not None:
-                lv = int(p_row["level"])
-                stars = int(p_row["stars"])
-                fx = compute_pet_effects(
-                    pid,
-                    lv,
-                    stars,
-                    effect_scale_pct=p_scale,
+        eq_ids = self._parse_equipped_pets(p_prof)
+        if not eq_ids:
+            destiny_mods = self._compute_modifiers_locked(conn, gid, uid, int(time.time())) if config.is_feature_enabled("cultivation", True) else {}
+            return aggregate_equipped_companions([], destiny_mods=destiny_mods, effect_scale_pct=p_scale)
+
+        rows = conn.execute(
+            "SELECT pet_id, level, exp, stars FROM user_pets WHERE guild_id = ? AND user_id = ?",
+            (gid, uid),
+        ).fetchall()
+        row_map = {str(r["pet_id"]): r for r in rows}
+        entries: list[dict[str, Any]] = []
+        for pid in eq_ids:
+            r = row_map.get(pid)
+            if r is not None:
+                entries.append(
+                    {
+                        "pet_id": pid,
+                        "level": int(r["level"]),
+                        "exp": int(r["exp"]),
+                        "stars": int(r["stars"]),
+                    }
                 )
-                out["pet_work_pct"] = fx["work_pct"]
-                out["pet_daily_pct"] = fx["daily_pct"]
-                out["shield_keep_chance"] = round(min(0.75, float(fx["shield_keep_chance"])), 3)
-                out["bank_cap_pct"] = fx["bank_cap_pct"]
-                out["rob_loss_reduce_pct"] = min(35, fx["rob_loss_reduce_pct"])
-                out["exp_pct"] = fx["exp_pct"]
-                out["pet_digestion_chance"] = fx["extra_digestion_chance"]
-                out["equipped_pet"] = {
-                    "pet_id": pid,
-                    "name": pdef.name,
-                    "tier": pdef.tier,
-                    "tier_tag": PET_TIER_META[pdef.tier]["tag"],
-                    "archetype": pdef.archetype,
-                    "level": lv,
-                    "exp": int(p_row["exp"]),
-                    "stars": stars,
-                    "effects": fx,
-                }
-        return out
+
+        now = int(time.time())
+        destiny_mods = self._compute_modifiers_locked(conn, gid, uid, now) if config.is_feature_enabled("cultivation", True) else {}
+        story_mods = self._get_story_modifiers_locked(conn, gid, uid) if config.is_feature_enabled("stories", True) else {}
+        story_pet_pct = int(story_mods.get("pet_stat_pct", 0) or 0)
+        return aggregate_equipped_companions(
+            entries,
+            destiny_mods=destiny_mods,
+            story_pet_stat_pct=story_pet_pct,
+            effect_scale_pct=p_scale,
+        )
 
     def get_pet_bonuses(self, guild_id: int | str, user_id: int | str) -> dict[str, Any]:
         gid, uid = str(guild_id), str(user_id)
@@ -6959,12 +7024,15 @@ class EconomyDB:
                 (gid, uid),
             ).fetchone()
             rows = conn.execute(
-                "SELECT pet_id, level, exp, stars, obtained_at FROM user_pets WHERE guild_id = ? AND user_id = ?",
+                "SELECT pet_id, level, exp, stars, count, obtained_at FROM user_pets WHERE guild_id = ? AND user_id = ?",
                 (gid, uid),
             ).fetchall()
             bonuses = self._get_pet_bonuses_locked(conn, gid, uid)
 
-        equipped_id = str(p_prof["equipped_pet_id"]) if (p_prof is not None and p_prof["equipped_pet_id"]) else None
+        eq_ids = self._parse_equipped_pets(p_prof)
+        equipped_id = eq_ids[0] if eq_ids else None
+        story_pct = int(bonuses.get("story_pet_stat_pct", 0) or 0)
+        synergy_pct = int(bonuses.get("synergy_pct", 0) or 0)
         pets: list[dict[str, Any]] = []
         for r in rows:
             pid = str(r["pet_id"])
@@ -6973,11 +7041,15 @@ class EconomyDB:
                 continue
             lv = int(r["level"])
             stars = int(r["stars"])
+            cnt = int(r["count"]) if "count" in r.keys() else 1
             t_meta = PET_TIER_META[pdef.tier]
+            is_eq = pid in eq_ids
             fx = compute_pet_effects(
                 pid,
                 lv,
                 stars,
+                story_boost_pct=story_pct if is_eq else 0,
+                synergy_boost_pct=synergy_pct if is_eq else 0,
                 effect_scale_pct=p_scale,
             )
             pets.append(
@@ -6993,58 +7065,121 @@ class EconomyDB:
                     "exp": int(r["exp"]),
                     "next_exp": PET_EXP_PER_LEVEL.get(lv, 0),
                     "stars": stars,
+                    "count": max(1, cnt),
+                    "unique_skill": pdef.unique_skill,
                     "multiplier": compute_pet_multiplier(
                         lv,
                         stars,
+                        story_boost_pct=story_pct if is_eq else 0,
+                        synergy_boost_pct=synergy_pct if is_eq else 0,
                         effect_scale_pct=p_scale,
                     ),
                     "effects": fx,
                     "lore": pdef.lore,
-                    "equipped": pid == equipped_id,
+                    "equipped": is_eq,
+                    "equipped_copies": eq_ids.count(pid),
                 }
             )
-        pets.sort(key=lambda x: (-int(x["equipped"]), -x["tier_order"], -x["stars"], -x["level"], x["pet_id"]))
+        pets.sort(key=lambda x: (-int(x["equipped"]), -x["tier_order"], -x["level"], -x["count"], x["pet_id"]))
         return {
             "equipped_pet_id": equipped_id,
+            "equipped_pet_ids": eq_ids,
             "equipped_pet": bonuses["equipped_pet"],
+            "equipped_pets": bonuses["equipped_pets"],
+            "bonuses": bonuses,
+            "max_slots": int(bonuses.get("max_slots", 3)),
             "essence": int(p_prof["essence"]) if p_prof is not None else 0,
             "pity_epic": int(p_prof["pity_epic"]) if p_prof is not None else 0,
             "pity_legendary": int(p_prof["pity_legendary"]) if p_prof is not None else 0,
             "pity_mythic": int(p_prof["pity_mythic"]) if p_prof is not None else 0,
             "total_rolls": int(p_prof["total_rolls"]) if p_prof is not None else 0,
-            "story_boost_pct": 0,
+            "story_boost_pct": story_pct,
             "owned_count": len(pets),
             "total_species": len(PET_DEFS),
             "pets": pets,
         }
 
-    def equip_pet(self, guild_id: int | str, user_id: int | str, pet_id: str | None) -> dict[str, Any]:
+    def equip_pet(
+        self,
+        guild_id: int | str,
+        user_id: int | str,
+        pet_id: str | None,
+        *,
+        slot: int | None = None,
+    ) -> dict[str, Any]:
+        """Trang bị Companion vào 1 trong 3 slot (tối đa 2 nếu có Cặp Đôi Hoàn Hảo); hỗ trợ mặc trùng nếu sở hữu >= 2 bản sao."""
         gid, uid = str(guild_id), str(user_id)
         now = int(time.time())
         clean_pid = str(pet_id).strip().lower() if pet_id and str(pet_id).strip().lower() not in ("none", "clear", "empty") else None
 
         with self._lock, self._connect(write=True) as conn:
-            self._ensure_pet_profile_row(conn, gid, uid, now)
-            if clean_pid is not None:
+            p_prof = self._ensure_pet_profile_row(conn, gid, uid, now)
+            destiny_mods = self._compute_modifiers_locked(conn, gid, uid, now) if config.is_feature_enabled("cultivation", True) else {}
+            max_slots = 2 if int(destiny_mods.get("pet_max_slots_override", 0) or 0) == 2 else 3
+            eq_ids = self._parse_equipped_pets(p_prof)[:max_slots]
+
+            if clean_pid is None:
+                if slot is not None:
+                    idx = int(slot) - 1
+                    if 0 <= idx < len(eq_ids):
+                        eq_ids.pop(idx)
+                else:
+                    eq_ids = []
+            else:
                 pdef = get_pet_def(clean_pid)
                 if pdef is None:
-                    raise EconomyError(f"Không tìm thấy loài Linh Thú `{clean_pid}`.")
-                owned = conn.execute(
-                    "SELECT 1 FROM user_pets WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
+                    raise EconomyError(f"Không tìm thấy Companion `{clean_pid}`.")
+                owned_row = conn.execute(
+                    "SELECT count FROM user_pets WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
                     (gid, uid, pdef.id),
                 ).fetchone()
-                if owned is None:
-                    raise EconomyError(f"Bạn chưa sở hữu Linh Thú **{pdef.name}**.")
+                if owned_row is None:
+                    raise EconomyError(f"Bạn chưa sở hữu Companion **{pdef.name}**.")
+                owned_cnt = max(1, int(owned_row["count"] or 1))
+
+                if slot is not None:
+                    idx = int(slot) - 1
+                    if idx < 0 or idx >= max_slots:
+                        raise EconomyError(f"Slot không hợp lệ (bạn hiện có tối đa **{max_slots}** slot Companion).")
+                    # Kiểm tra tổng số bản sao sau khi thay vào slot `idx`
+                    temp = list(eq_ids)
+                    if idx < len(temp):
+                        temp[idx] = pdef.id
+                    else:
+                        temp.append(pdef.id)
+                    if temp.count(pdef.id) > owned_cnt:
+                        raise EconomyError(
+                            f"Bạn chỉ sở hữu **{owned_cnt}** bản sao **{pdef.name}**, không thể trang bị cùng lúc {temp.count(pdef.id)} con."
+                        )
+                    eq_ids = temp[:max_slots]
+                else:
+                    # Nếu còn slot trống -> thêm vào cuối; nếu đã đầy -> thay slot cuối (hoặc slot 0 nếu max_slots=1)
+                    if len(eq_ids) < max_slots:
+                        if eq_ids.count(pdef.id) + 1 > owned_cnt:
+                            raise EconomyError(
+                                f"Bạn chỉ sở hữu **{owned_cnt}** bản sao **{pdef.name}** (đang trang bị đủ {eq_ids.count(pdef.id)} con rồi)."
+                            )
+                        eq_ids.append(pdef.id)
+                    else:
+                        temp = list(eq_ids)
+                        temp[-1] = pdef.id
+                        if temp.count(pdef.id) > owned_cnt:
+                            raise EconomyError(
+                                f"Bạn chỉ sở hữu **{owned_cnt}** bản sao **{pdef.name}**, không thể trang bị thêm bản sao trùng."
+                            )
+                        eq_ids = temp
+
+            primary_id = eq_ids[0] if eq_ids else None
             conn.execute(
-                "UPDATE user_pet_profile SET equipped_pet_id = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
-                (clean_pid, now, gid, uid),
+                "UPDATE user_pet_profile SET equipped_pet_id = ?, equipped_pets_json = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
+                (primary_id, json.dumps(eq_ids), now, gid, uid),
             )
         return self.get_pet_bag(gid, uid)
 
     def upgrade_pet_with_essence(self, guild_id: int | str, user_id: int | str, pet_id: str) -> dict[str, Any]:
         pdef = get_pet_def(pet_id)
         if pdef is None:
-            raise EconomyError(f"Không tìm thấy Linh Thú `{pet_id}`.")
+            raise EconomyError(f"Không tìm thấy Companion `{pet_id}`.")
         gid, uid = str(guild_id), str(user_id)
         now = int(time.time())
         pet_cfg = config.get_setting("PET_CONFIG", {}) or {}
@@ -7060,8 +7195,8 @@ class EconomyDB:
             if p_row is None:
                 raise EconomyError(f"Bạn chưa sở hữu **{pdef.name}**.")
             cur_lv = int(p_row["level"])
-            if cur_lv >= 10:
-                raise EconomyError(f"**{pdef.name}** đã đạt cấp độ tối đa (**Lv.10**).")
+            if cur_lv >= PET_MAX_LEVEL:
+                raise EconomyError(f"**{pdef.name}** đã đạt cấp độ tối đa (**Lv.{PET_MAX_LEVEL}**).")
 
             ess_cost, coin_cost = compute_pet_upgrade_cost(
                 pdef.tier, cur_lv, essence_base=ess_base, coin_base=coin_base
@@ -7074,12 +7209,12 @@ class EconomyDB:
             w_row = self._ensure_wallet_row(conn, gid, uid, now)
             bal = int(w_row["balance"])
             if bal < coin_cost:
-                raise InsufficientFundsError(bal, coin_cost, f"Không đủ coin nâng cấp Linh Thú ({bal:,}/{coin_cost:,}).")
+                raise InsufficientFundsError(bal, coin_cost, f"Không đủ coin nâng cấp Companion ({bal:,}/{coin_cost:,}).")
 
             new_bal = bal - coin_cost
             new_ess = cur_ess - ess_cost
             new_lv = cur_lv + 1
-            kept_exp = 0 if new_lv >= 10 else min(int(p_row["exp"]), max(0, PET_EXP_PER_LEVEL.get(new_lv, 9999) - 1))
+            kept_exp = 0 if new_lv >= PET_MAX_LEVEL else min(int(p_row["exp"]), max(0, PET_EXP_PER_LEVEL.get(new_lv, 999999) - 1))
             if coin_cost > 0:
                 conn.execute(
                     "UPDATE wallets SET balance = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
@@ -7117,6 +7252,41 @@ class EconomyDB:
             "balance_after": new_bal,
         }
 
+    @staticmethod
+    def _adjust_pet_rates(
+        base_cfg: dict[str, Any],
+        *,
+        add_epic: float = 0.0,
+        add_leg: float = 0.0,
+        add_mythic: float = 0.0,
+        high_tier_mult: float = 1.0,
+    ) -> dict[str, Any]:
+        """Điều chỉnh tỉ lệ Epic/Legendary/Mythic và trừ tương ứng vào Common/Rare để tổng luôn = 100%."""
+        out = dict(base_cfg)
+        r_c = float(out.get("rate_common", 58.9))
+        r_r = float(out.get("rate_rare", 30.0))
+        r_e = float(out.get("rate_epic", 10.0))
+        r_l = float(out.get("rate_legendary", 1.0))
+        r_m = float(out.get("rate_mythic", 0.1))
+
+        new_e = r_e + max(0.0, add_epic)
+        new_l = (r_l + max(0.0, add_leg)) * max(1.0, high_tier_mult)
+        new_m = (r_m + max(0.0, add_mythic)) * max(1.0, high_tier_mult)
+
+        delta = (new_e - r_e) + (new_l - r_l) + (new_m - r_m)
+        if delta > 0.0:
+            ded_c = min(r_c, delta)
+            rem = max(0.0, delta - ded_c)
+            ded_r = min(r_r, rem)
+            r_c = max(0.0, r_c - ded_c)
+            r_r = max(0.0, r_r - ded_r)
+        out["rate_common"] = round(r_c, 4)
+        out["rate_rare"] = round(r_r, 4)
+        out["rate_epic"] = round(new_e, 4)
+        out["rate_legendary"] = round(new_l, 4)
+        out["rate_mythic"] = round(new_m, 4)
+        return out
+
     def roll_pets(
         self,
         guild_id: int | str,
@@ -7131,14 +7301,17 @@ class EconomyDB:
         gid, uid = str(guild_id), str(user_id)
         now = int(time.time())
         pet_cfg = dict(config.get_setting("PET_CONFIG", {}) or {})
-        cost = int(pet_cfg.get("roll_10_cost", 13500)) if int(count) == 10 else int(pet_cfg.get("roll_1_cost", 1500))
-        cost = max(0, cost)
+        base_cost = int(pet_cfg.get("roll_10_cost", 13500)) if int(count) == 10 else int(pet_cfg.get("roll_1_cost", 1500))
 
         with self._lock, self._connect(write=True) as conn:
+            story_mods = self._get_story_modifiers_locked(conn, gid, uid) if config.is_feature_enabled("stories", True) else {}
+            disc_per_pull = max(0, int(story_mods.get("pet_roll_discount_per_pull", 0) or 0))
+            cost = max(0, base_cost - disc_per_pull * int(count))
+
             w_row = self._ensure_wallet_row(conn, gid, uid, now)
             bal = int(w_row["balance"])
             if bal < cost:
-                raise InsufficientFundsError(bal, cost, f"Không đủ tiền mặt để mở Khế Ước Linh Thú ({bal:,}/{cost:,}).")
+                raise InsufficientFundsError(bal, cost, f"Không đủ tiền mặt để mở Khế Ước Companion ({bal:,}/{cost:,}).")
 
             p_prof = self._ensure_pet_profile_row(conn, gid, uid, now)
             pity_e = int(p_prof["pity_epic"])
@@ -7146,13 +7319,14 @@ class EconomyDB:
             pity_m = int(p_prof["pity_mythic"])
             total_rolls = int(p_prof["total_rolls"])
             essence = int(p_prof["essence"])
-            equipped_id = str(p_prof["equipped_pet_id"]) if p_prof["equipped_pet_id"] else None
+            eq_ids = self._parse_equipped_pets(p_prof)
+            has_acid_skill = "acid" in eq_ids
 
             owned_rows = conn.execute(
-                "SELECT pet_id, level, stars FROM user_pets WHERE guild_id = ? AND user_id = ?",
+                "SELECT pet_id, level, stars, count FROM user_pets WHERE guild_id = ? AND user_id = ?",
                 (gid, uid),
             ).fetchall()
-            owned_stars = {str(x["pet_id"]): int(x["stars"]) for x in owned_rows}
+            owned_counts = {str(x["pet_id"]): max(1, int(x["count"] or 1)) for x in owned_rows if str(x["pet_id"]) in PET_DEFS}
 
             new_bal = bal - cost
             if cost > 0:
@@ -7164,30 +7338,26 @@ class EconomyDB:
             results: list[dict[str, Any]] = []
             tier_counts = {"common": 0, "rare": 0, "epic": 0, "legendary": 0, "mythic": 0}
             total_essence_gained = 0
+            high_tier_pulls_in_batch = 0
 
-            # Con Đường Sai Lầm (Error): cộng thêm tỉ lệ Epic, Legendary, Mythic (trừ vào Common để tổng = 100%)
-            eff_pet_cfg = dict(pet_cfg)
             pw_effects = self._get_effective_pathway_effects_locked(conn, gid, uid)
             add_epic = max(0.0, float(pw_effects.get("pet_gacha_epic_add_pct", 0.0)))
             add_leg = max(0.0, float(pw_effects.get("pet_gacha_leg_add_pct", 0.0)))
             add_mythic = max(0.0, float(pw_effects.get("pet_gacha_mythic_add_pct", 0.0)))
-            total_added = add_epic + add_leg + add_mythic
-            if total_added > 0.0:
-                base_common = float(eff_pet_cfg.get("rate_common", 58.9))
-                base_rare = float(eff_pet_cfg.get("rate_rare", 30.0))
-                base_epic = float(eff_pet_cfg.get("rate_epic", 10.0))
-                base_leg = float(eff_pet_cfg.get("rate_legendary", 1.0))
-                base_mythic = float(eff_pet_cfg.get("rate_mythic", 0.1))
-                deduct_common = min(base_common, total_added)
-                rem_deduct = max(0.0, total_added - deduct_common)
-                deduct_rare = min(base_rare, rem_deduct)
-                eff_pet_cfg["rate_common"] = round(max(0.0, base_common - deduct_common), 4)
-                eff_pet_cfg["rate_rare"] = round(max(0.0, base_rare - deduct_rare), 4)
-                eff_pet_cfg["rate_epic"] = round(base_epic + add_epic, 4)
-                eff_pet_cfg["rate_legendary"] = round(base_leg + add_leg, 4)
-                eff_pet_cfg["rate_mythic"] = round(base_mythic + add_mythic, 4)
+            story_rate_mult = float(story_mods.get("pet_high_tier_rate_mult", 1.0) or 1.0)
 
             for idx in range(int(count)):
+                next_roll_no = total_rolls + 1
+                # Acid Unique Skill: mỗi lượt roll thứ 10, tỉ lệ Legendary & Mythic x5
+                acid_mult = 5.0 if (has_acid_skill and next_roll_no % 10 == 0) else 1.0
+                eff_pet_cfg = self._adjust_pet_rates(
+                    pet_cfg,
+                    add_epic=add_epic,
+                    add_leg=add_leg,
+                    add_mythic=add_mythic,
+                    high_tier_mult=story_rate_mult * acid_mult,
+                )
+
                 min_rare = (int(count) == 10 and idx == 9 and tier_counts["common"] == 9)
                 tier = roll_single_pet_tier(
                     pity_epic=pity_e,
@@ -7198,7 +7368,9 @@ class EconomyDB:
                     rng=r,
                 )
                 tier_counts[tier] = tier_counts.get(tier, 0) + 1
-                total_rolls += 1
+                if tier in ("legendary", "mythic"):
+                    high_tier_pulls_in_batch += 1
+                total_rolls = next_roll_no
 
                 if tier == "mythic":
                     pity_m = 0
@@ -7221,17 +7393,17 @@ class EconomyDB:
                 pdef = PET_DEFS[pid]
                 t_meta = PET_TIER_META[tier]
 
-                if pid not in owned_stars:
-                    owned_stars[pid] = 1
+                if pid not in owned_counts:
+                    owned_counts[pid] = 1
                     conn.execute(
                         """
-                        INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, obtained_at, updated_at)
-                        VALUES (?, ?, ?, 1, 0, 1, ?, ?)
+                        INSERT INTO user_pets (guild_id, user_id, pet_id, level, exp, stars, count, obtained_at, updated_at)
+                        VALUES (?, ?, ?, 1, 0, 1, 1, ?, ?)
                         """,
                         (gid, uid, pid, now, now),
                     )
-                    if not equipped_id:
-                        equipped_id = pid
+                    if not eq_ids:
+                        eq_ids = [pid]
                     results.append(
                         {
                             "pet_id": pid,
@@ -7240,33 +7412,21 @@ class EconomyDB:
                             "tier_tag": t_meta["tag"],
                             "archetype": pdef.archetype,
                             "status": "new",
+                            "count_after": 1,
                             "stars_after": 1,
                             "essence_gained": 0,
                         }
                     )
-                elif owned_stars[pid] < 5:
-                    new_st = owned_stars[pid] + 1
-                    owned_stars[pid] = new_st
-                    conn.execute(
-                        "UPDATE user_pets SET stars = ?, updated_at = ? WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
-                        (new_st, now, gid, uid, pid),
-                    )
-                    results.append(
-                        {
-                            "pet_id": pid,
-                            "name": pdef.name,
-                            "tier": tier,
-                            "tier_tag": t_meta["tag"],
-                            "archetype": pdef.archetype,
-                            "status": "star_up",
-                            "stars_after": new_st,
-                            "essence_gained": 0,
-                        }
-                    )
                 else:
+                    new_cnt = owned_counts[pid] + 1
+                    owned_counts[pid] = new_cnt
                     dupe_ess = int(t_meta["dupe_essence"])
                     essence += dupe_ess
                     total_essence_gained += dupe_ess
+                    conn.execute(
+                        "UPDATE user_pets SET count = ?, stars = MIN(5, ?), updated_at = ? WHERE guild_id = ? AND user_id = ? AND pet_id = ?",
+                        (new_cnt, new_cnt, now, gid, uid, pid),
+                    )
                     results.append(
                         {
                             "pet_id": pid,
@@ -7274,20 +7434,22 @@ class EconomyDB:
                             "tier": tier,
                             "tier_tag": t_meta["tag"],
                             "archetype": pdef.archetype,
-                            "status": "max_dupe",
-                            "stars_after": 5,
+                            "status": "dupe",
+                            "count_after": new_cnt,
+                            "stars_after": min(5, new_cnt),
                             "essence_gained": dupe_ess,
                         }
                     )
 
+            primary_id = eq_ids[0] if eq_ids else None
             conn.execute(
                 """
                 UPDATE user_pet_profile
-                SET equipped_pet_id = ?, essence = ?, pity_epic = ?, pity_legendary = ?, pity_mythic = ?,
+                SET equipped_pet_id = ?, equipped_pets_json = ?, essence = ?, pity_epic = ?, pity_legendary = ?, pity_mythic = ?,
                     total_rolls = ?, updated_at = ?
                 WHERE guild_id = ? AND user_id = ?
                 """,
-                (equipped_id, essence, pity_e, pity_l, pity_m, total_rolls, now, gid, uid),
+                (primary_id, json.dumps(eq_ids), essence, pity_e, pity_l, pity_m, total_rolls, now, gid, uid),
             )
             if cost > 0:
                 self._insert_tx(
@@ -7302,19 +7464,45 @@ class EconomyDB:
                     now=now,
                 )
 
-            species_owned = len(owned_stars)
+            species_owned = len(owned_counts)
+            mythic_owned = sum(1 for k in owned_counts if PET_DEFS[k].tier == "mythic")
+
+            # Kiểm tra mở khóa 3 Câu Chuyện Companion
+            story_unlocks: list[dict[str, Any]] = []
+            if config.is_feature_enabled("stories", True):
+                story_cfg = self._story_cfg()
+                # 1. Muôn Thú Hiệu Triệu: 45 / 50 / 55 / 60 loài khác biệt
+                mt_tier = 4 if species_owned >= 60 else (3 if species_owned >= 55 else (2 if species_owned >= 50 else (1 if species_owned >= 45 else 0)))
+                if mt_tier > 0:
+                    u = self._try_unlock_story_locked(conn, gid, uid, "muon_thu_hieu_trieu", mt_tier, story_cfg, now)
+                    if u is not None:
+                        story_unlocks.append(u)
+                # 2. Lời Thề Không Phai: 1 Mythic (Huyền Thoại) / 5 Mythic (Thần Thoại)
+                lt_tier = 4 if mythic_owned >= 5 else (2 if mythic_owned >= 1 else 0)
+                if lt_tier > 0:
+                    u = self._try_unlock_story_locked(conn, gid, uid, "loi_the_khong_phai", lt_tier, story_cfg, now)
+                    if u is not None:
+                        story_unlocks.append(u)
+                # 3. Ngọn Cờ Quy Tụ: trong 1 lần quay x10 ra >= 2 Legendary+
+                if int(count) == 10 and high_tier_pulls_in_batch >= 2:
+                    u = self._try_unlock_story_locked(conn, gid, uid, "ngon_co_quy_tu", 3, story_cfg, now)
+                    if u is not None:
+                        story_unlocks.append(u)
 
         return {
             "count": int(count),
             "cost": cost,
+            "discount_applied": disc_per_pull * int(count),
             "balance_after": new_bal,
+            "story_unlocks": story_unlocks,
             "essence_gained": total_essence_gained,
             "essence_after": essence,
             "pity_epic": pity_e,
             "pity_legendary": pity_l,
             "pity_mythic": pity_m,
             "total_rolls": total_rolls,
-            "equipped_pet_id": equipped_id,
+            "equipped_pet_id": primary_id,
+            "equipped_pet_ids": eq_ids,
             "species_owned": species_owned,
             "results": results,
         }
